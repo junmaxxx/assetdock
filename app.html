@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>素材坞 · 相册</title>
+<title>素材坞 2.0.1 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -269,6 +269,7 @@
   .card .tg i{font-style:normal;font-size:10px;color:#b9a999;background:rgba(255,158,92,.1);border:1px solid rgba(255,158,92,.22);border-radius:5px;padding:1px 5px}
   .card .tg i.ai{color:#9fd8cf;background:rgba(75,209,196,.08);border-color:rgba(75,209,196,.24)}
   .card .snip{font-size:10.5px;color:#8f9bb0;line-height:1.5;margin-top:5px;max-height:3em;overflow:hidden}
+  .card .why{font-size:10.5px;color:#9fd8cf;line-height:1.5;margin-top:5px}
   .card .fb{display:flex;gap:5px;margin-top:6px}
   .card .fb button{flex:1;border:1px solid rgba(90,100,124,.45);background:rgba(22,27,38,.75);color:#8b93a7;
     border-radius:6px;padding:4px 0;font-size:10px;cursor:pointer}
@@ -404,7 +405,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.0.1</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -449,7 +450,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 v2.0 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.0.1 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -1130,12 +1131,13 @@ function dayOf(ms){
 function card(d){
   const tg = (d.tags && d.tags.length) ? '<div class="tg">'+d.tags.slice(0,3).map(t=>'<i>#'+esc(t)+'</i>').join('')+'</div>' : '';
   const ai = (d.auto_tags && d.auto_tags.length) ? '<div class="tg">'+d.auto_tags.slice(0,3).map(t=>'<i class="ai">'+esc(t)+'</i>').join('')+'</div>' : '';
-  const snip = (S.q && d.snip) ? '<div class="snip">命中：'+esc(d.snip)+'</div>' : '';
+  const why = (S.q && d.why) ? '<div class="why">命中：'+esc(d.why)+'</div>' : '';
+  const snip = (S.q && d.snip) ? '<div class="snip">命中正文：'+esc(d.snip)+'</div>' : '';
   const fb = (S.q || SIM_ITEMS) ? '<div class="fb"><button class="up" data-fb="up" data-id="'+d.id+'">有用</button><button class="down" data-fb="down" data-id="'+d.id+'">没用</button></div>' : '';
   const sim = (typeof d.dist === 'number') ? ' · 相似度 '+Math.max(0, 100 - d.dist * 4)+'%' : '';
   return '<div class="card" data-id="'+d.id+'">'+tile(d)+
     '<div class="info"><div class="nm" title="'+esc(d.path)+'">'+esc(d.name)+'</div>'+
-    '<div class="sub">'+esc(d.cat)+(d.sub? ' · <b style="color:#7fd6cb;font-weight:500">'+esc(d.sub)+'</b>':'')+' · '+dayOf(d.mtime)+' · '+kb(d.size)+sim+'<br><em>'+esc(d.loc)+'</em></div>'+tg+ai+snip+fb+'</div></div>';
+    '<div class="sub">'+esc(d.cat)+(d.sub? ' · <b style="color:#7fd6cb;font-weight:500">'+esc(d.sub)+'</b>':'')+' · '+dayOf(d.mtime)+' · '+kb(d.size)+sim+'<br><em>'+esc(d.loc)+'</em></div>'+why+tg+ai+snip+fb+'</div></div>';
 }
 
 async function loadMore(){
@@ -2498,4 +2500,5 @@ window.focusSearchFromHotkey = function(){
 </script>
 </body>
 </html>
+
 

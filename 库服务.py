@@ -44,6 +44,9 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
+APP_NAME = '素材坞 2.0.1'
+GUI_CTX = {'win': None, 'url': ''}
+
 try:
     import imagesize  # 只读文件头拿宽高，比 Pillow 解码快很多；装不上就回退 Pillow
 except Exception:
@@ -75,7 +78,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.0.0')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.0.1')
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -974,6 +977,45 @@ def _meta_worker():
         print('媒体属性补建失败：%s' % e)
 
 
+_PERSON_BASE = {'人', '人物', '人像', '肖像', '有人', '人脸', 'people', 'person'}
+_FEMALE_QUERY = {'女人', '女性', '女士', '美女', '女孩', 'woman', 'women', 'girl'}
+_MALE_QUERY = {'男人', '男性', '男士', '男孩', 'man', 'men', 'boy'}
+_PERSON_QUERY = _PERSON_BASE | _FEMALE_QUERY | _MALE_QUERY
+
+
+def _match_why(q, name, path, content, tags):
+    """给搜索结果标出“为什么被选中”，避免用户看不出命中来源。"""
+    q = (q or '').strip()
+    if not q:
+        return ''
+    ql = q.lower()
+    tag_list = [x for x in (tags or '').split(',') if x]
+    if ql in _FEMALE_QUERY:
+        if '女性' in tag_list:
+            return 'AI 标签「女性」（人脸检测+性别识别）'
+        return 'AI 标签「人物」（性别未识别）'
+    if ql in _MALE_QUERY:
+        if '男性' in tag_list:
+            return 'AI 标签「男性」（人脸检测+性别识别）'
+        return 'AI 标签「人物」（性别未识别）'
+    if ql in _PERSON_BASE:
+        return 'AI 标签「人物」（人脸检测）'
+    reasons = []
+    if ql in (name or '').lower():
+        reasons.append('文件名')
+    if ql in (path or '').lower():
+        reasons.append('路径')
+    if ql in (content or '').lower():
+        reasons.append('正文')
+    for tag in (tags or '').split(','):
+        if tag and ql in tag.lower():
+            reasons.append('AI 标签「%s」%s' % (tag, '（人脸检测）' if tag == '人物' else ''))
+            break
+    if not reasons and ql in (tags or '').lower():
+        reasons.append('AI 标签')
+    return '、'.join(reasons)
+
+
 def _filter(p):
     """把筛选参数拼成 SQL WHERE 和参数列表"""
     where, args = [], []
@@ -993,10 +1035,19 @@ def _filter(p):
     if p.get('fav'):
         where.append('EXISTS (SELECT 1 FROM fav f WHERE f.item_id=items.id)')
     if p.get('q'):
-        where.append('(name LIKE ? OR path LIKE ? OR content LIKE ? OR content LIKE ? OR auto_tags LIKE ?)')
         q = p['q']
-        q2 = re.sub(r'\s+', '', q)
-        args += ['%' + q + '%', '%' + q + '%', '%' + q + '%', '%' + q2 + '%', '%' + q + '%']
+        ql = q.strip().lower()
+        # 人物类词按语义落到 AI 标签，避免被文件名/路径/正文里的字面命中带偏
+        if ql in _FEMALE_QUERY:
+            where.append("auto_tags LIKE '%女性%'")
+        elif ql in _MALE_QUERY:
+            where.append("auto_tags LIKE '%男性%'")
+        elif ql in _PERSON_BASE:
+            where.append("auto_tags LIKE '%人物%'")
+        else:
+            where.append('(name LIKE ? OR path LIKE ? OR content LIKE ? OR content LIKE ? OR auto_tags LIKE ?)')
+            q2 = re.sub(r'\s+', '', q)
+            args += ['%' + q + '%', '%' + q + '%', '%' + q + '%', '%' + q2 + '%', '%' + q + '%']
     if p.get('ext'):
         where.append('name LIKE ?'); args.append('%' + p['ext'])
     if p.get('orient'):
@@ -2129,6 +2180,8 @@ _VISION = {'tried': False, 'ok': False, 'msg': '', 'session': None, 'labels': []
 
 # ImageNet 常见类别的中文标签。只收“看得见、搜得到”的词，避免把相近类别乱贴。
 _VISION_TAG_MAP = {
+    # “人物”不再靠衣着/场景类 ImageNet 标签推断（会把机器人、海报误判成人），
+    # 统一由下面的 YuNet 人脸检测决定。
     'joystick': '手柄', 'game controller': '手柄', 'computer mouse': '鼠标',
     'mouse': '老鼠', 'keyboard': '键盘', 'laptop': '笔记本电脑', 'notebook': '笔记本电脑',
     'desktop computer': '台式电脑', 'monitor': '显示器', 'screen': '屏幕',
@@ -2199,6 +2252,159 @@ def _vision_tag_for(label):
     return ''
 
 
+FACE_MODEL = os.path.join(MODEL_DIR, 'face_detection_yunet_2023mar.onnx')
+_FACE = {'tried': False, 'ok': False, 'session': None, 'names': [], 'msg': ''}
+
+
+def face_available():
+    global _FACE
+    if _FACE['tried']:
+        return _FACE['ok']
+    _FACE['tried'] = True
+    try:
+        if not os.path.exists(FACE_MODEL):
+            _FACE['msg'] = '缺少人脸检测模型'
+            return False
+        import onnxruntime as ort
+        _FACE['session'] = ort.InferenceSession(FACE_MODEL, providers=['CPUExecutionProvider'])
+        _FACE['names'] = [o.name for o in _FACE['session'].get_outputs()]
+        _FACE['ok'] = True
+        _FACE['msg'] = 'YuNet 人脸检测已就绪'
+    except Exception as e:
+        _FACE['msg'] = str(e)[:120]
+        _FACE['ok'] = False
+    return _FACE['ok']
+
+
+FACE_MIN_RATIO = 0.008  # 人脸框面积至少占画面 0.8%，过滤桌面图标/聊天头像等小脸
+FACE_GENDER_MIN_RATIO = 0.018  # 太小的人脸不判男女：远景/全身照里的小孩容易被误判为成年女性
+
+
+def face_detect(path, threshold=0.6):
+    """返回图片中最可信的人脸分数、人脸框和 5 个关键点（均为 640 坐标）。"""
+    if not face_available():
+        return 0.0, None, None
+    try:
+        import numpy as np
+        from PIL import Image, ImageOps
+        im = Image.open(path)
+        im = ImageOps.exif_transpose(im).convert('RGB').resize((640, 640))
+        arr = np.asarray(im, dtype='float32')[:, :, ::-1]  # BGR，YuNet 训练输入
+        arr = np.transpose(arr, (2, 0, 1))[None, ...]
+        outs = _FACE['session'].run(None, {'input': arr})
+        d = dict(zip(_FACE['names'], outs))
+        best_score, best_box, best_kps, best_area = 0.0, None, None, 0.0
+        for stride in (8, 16, 32):
+            cls = d.get('cls_%d' % stride)
+            obj = d.get('obj_%d' % stride)
+            bbox = d.get('bbox_%d' % stride)
+            kps = d.get('kps_%d' % stride)
+            if cls is None or obj is None or bbox is None or kps is None:
+                continue
+            cls = np.clip(cls[0][:, 0], 0, 1)
+            obj = np.clip(obj[0][:, 0], 0, 1)
+            scores = np.sqrt(cls * obj)
+            n = len(scores)
+            if not n:
+                continue
+            cols = 640 // stride
+            idx = np.arange(n)
+            cx = (idx % cols + bbox[0][:, 0]) * stride
+            cy = (idx // cols + bbox[0][:, 1]) * stride
+            bw = np.exp(np.clip(bbox[0][:, 2], -10, 10)) * stride
+            bh = np.exp(np.clip(bbox[0][:, 3], -10, 10)) * stride
+            area = bw * bh
+            for i in np.where(scores >= threshold)[0]:
+                if area[i] > best_area:
+                    best_area = float(area[i])
+                    best_score = float(scores[i])
+                    best_box = (float(cx[i] - bw[i] / 2), float(cy[i] - bh[i] / 2),
+                                float(bw[i]), float(bh[i]))
+                    pts = kps[0][i]
+                    best_kps = [((float(pts[2 * p]) + (i % cols)) * stride,
+                                 (float(pts[2 * p + 1]) + (i // cols)) * stride) for p in range(5)]
+        if best_score and best_area < 640 * 640 * FACE_MIN_RATIO:
+            return 0.0, best_box, best_kps
+        return best_score, best_box, best_kps
+    except Exception:
+        return 0.0, None, None
+
+
+def face_score(path):
+    return face_detect(path)[0]
+
+
+GENDER_MODEL = os.path.join(MODEL_DIR, 'genderage.onnx')
+_GENDER = {'tried': False, 'ok': False, 'session': None, 'msg': ''}
+
+
+def gender_available():
+    global _GENDER
+    if _GENDER['tried']:
+        return _GENDER['ok']
+    _GENDER['tried'] = True
+    try:
+        if not os.path.exists(GENDER_MODEL):
+            _GENDER['msg'] = '缺少性别模型'
+            return False
+        import onnxruntime as ort
+        _GENDER['session'] = ort.InferenceSession(GENDER_MODEL, providers=['CPUExecutionProvider'])
+        _GENDER['ok'] = True
+        _GENDER['msg'] = '性别识别已就绪'
+    except Exception as e:
+        _GENDER['msg'] = str(e)[:120]
+        _GENDER['ok'] = False
+    return _GENDER['ok']
+
+
+def _align_face(im, kps):
+    """用 YuNet 的 5 点做仿射对齐；这比直接按框裁剪更接近 genderage 的训练输入。"""
+    import cv2
+    import numpy as np
+    src = np.array(kps, dtype='float32')
+    # YuNet 顺序：右眼、左眼、鼻尖、右嘴角、左嘴角
+    # ArcFace 目标顺序：画面左眼、画面右眼、鼻尖、画面左嘴角、画面右嘴角
+    src = src[[0, 1, 2, 4, 3]]
+    dst = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
+                    [41.5493, 92.3655], [70.7299, 92.2041]], dtype='float32') * 0.857142857
+    mat, _ = cv2.estimateAffinePartial2D(src, dst, method=cv2.LMEDS)
+    return cv2.warpAffine(np.asarray(im), mat, (96, 96), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+def gender_of(path, box=None, kps=None, threshold=0.65):
+    """对人脸框做性别分类，返回“女性/男性”；置信度不够返回空串。"""
+    if not gender_available() or not box:
+        return ''
+    if box[2] * box[3] < 640 * 640 * FACE_GENDER_MIN_RATIO:
+        return ''
+    try:
+        import numpy as np
+        from PIL import Image, ImageOps
+        im = ImageOps.exif_transpose(Image.open(path)).convert('RGB').resize((640, 640))
+        if kps and len(kps) == 5:
+            aligned = _align_face(im, kps)
+            arr = np.asarray(aligned, dtype='float32')
+        else:
+            x, y, w, h = box
+            mx, my = w * 0.15, h * 0.15
+            crop = im.crop((max(0, int(x - mx)), max(0, int(y - my)),
+                            min(640, int(x + w + mx)), min(640, int(y + h + my))))
+            arr = np.asarray(crop.resize((96, 96)), dtype='float32')
+        arr = np.transpose(arr, (2, 0, 1))[None, ...]
+        out = _GENDER['session'].run(None, {'data': arr})[0][0]
+        p = np.exp(out - out.max())
+        p = p / p.sum()
+        if float(p.max()) < threshold:
+            return ''
+        # 年龄输出是 0~1 的归一化值（×100 即岁数）；未成年只保留“人物”，不贴男女。
+        if len(out) >= 3 and float(out[2]) < 0.18:
+            return ''
+        return '女性' if int(p.argmax()) == 0 else '男性'
+    except Exception:
+        return ''
+
+
 def vision_tags(path):
     """本地 MobileNetV2 视觉标签：给图片贴“手柄/鼠标/茶/蜂蜜”这类能搜的标签。"""
     if not vision_available():
@@ -2228,17 +2434,105 @@ def vision_tags(path):
         tags = []
         for idx in top:
             conf = float(out[idx])
-            if conf < 0.12:
-                continue
             label = _VISION['labels'][int(idx)] if int(idx) < len(_VISION['labels']) else ''
             tag = _vision_tag_for(label)
+            if conf < (0.05 if tag == '人物' else 0.12):
+                continue
             if tag and tag not in tags:
                 tags.append(tag)
             if len(tags) >= 3:
                 break
-        return tags, ''
+        score, box, kps = face_detect(path)
+        if score >= 0.6:
+            tags = [x for x in tags if x not in ('人物', '女性', '男性')]
+            tags.insert(0, '人物')
+            gender = gender_of(path, box, kps)
+            if gender:
+                tags.insert(0, gender)
+        return tags[:3], ''
     except Exception as e:
         return [], str(e)[:120]
+
+
+FACE_JOB = {'running': False, 'done': 0, 'total': 0, 'found': 0, 'removed': 0,
+            'phase': '', 'msg': '', 'stop': False, 't0': 0}
+
+
+def start_face_scan(clean=False):
+    """补/清洗“人物”标签：只跑 YuNet 人脸检测，不重做 OCR / 不重跑 MobileNet。"""
+    if FACE_JOB.get('running'):
+        return False
+    FACE_JOB.update(running=True, done=0, total=0, found=0, removed=0,
+                    phase='准备', msg='正在挑图片…', stop=False, t0=time.time(),
+                    mode='clean' if clean else 'add')
+    threading.Thread(target=_face_worker, args=(clean,), daemon=True).start()
+    return True
+
+
+def _face_worker(clean=False):
+    _low_priority()
+    con = None
+    try:
+        con = connect()
+        if clean:
+            rows = con.execute('SELECT id,path,auto_tags FROM items '
+                               'WHERE media="图片" AND size<=25*1024*1024 '
+                               'AND auto_tags LIKE "%人物%" '
+                               'ORDER BY mtime DESC').fetchall()
+        else:
+            rows = con.execute('SELECT id,path,auto_tags FROM items '
+                               'WHERE media="图片" AND size<=25*1024*1024 '
+                               'AND (auto_tags IS NULL OR auto_tags NOT LIKE "%人物%") '
+                               'ORDER BY mtime DESC').fetchall()
+        total = len(rows)
+        FACE_JOB.update(total=total, msg=('共 %d 张待复核' if clean else '共 %d 张待检测') % total)
+        for i, (item_id, path, old_tags) in enumerate(rows, 1):
+            if FACE_JOB.get('stop'):
+                con.commit()
+                FACE_JOB.update(running=False, phase='stopped', msg='已停止，进度已保存')
+                return
+            if os.path.exists(path):
+                tags = [x for x in (old_tags or '').split(',') if x]
+                score, box, kps = face_detect(path)
+                if clean:
+                    base = [x for x in tags if x not in ('人物', '女性', '男性')]
+                    if score < 0.6:
+                        if any(x in tags for x in ('人物', '女性', '男性')):
+                            con.execute('UPDATE items SET auto_tags=? WHERE id=?',
+                                        (','.join(base)[:500], item_id))
+                            FACE_JOB['removed'] = FACE_JOB.get('removed', 0) + 1
+                    else:
+                        gender = gender_of(path, box, kps)
+                        merged = ([gender] if gender else []) + ['人物'] + base
+                        if merged != tags:
+                            con.execute('UPDATE items SET auto_tags=? WHERE id=?',
+                                        (','.join(merged)[:500], item_id))
+                            if gender:
+                                FACE_JOB['found'] = FACE_JOB.get('found', 0) + 1
+                elif '人物' not in tags and score >= 0.6:
+                    gender = gender_of(path, box, kps)
+                    merged = ([gender] if gender else []) + ['人物'] + tags
+                    con.execute('UPDATE items SET auto_tags=? WHERE id=?',
+                                (','.join(merged)[:500], item_id))
+                    FACE_JOB['found'] = FACE_JOB.get('found', 0) + 1
+            if i % 20 == 0:
+                con.commit()
+                FACE_JOB.update(done=i, phase='复核中' if clean else '检测中',
+                                msg=('已复核 %d/%d，移除误判 %d 张' if clean else '已检测 %d/%d，找出人物 %d 张')
+                                % (i, total, FACE_JOB.get('removed', 0) if clean else FACE_JOB.get('found', 0)))
+        con.commit()
+        FACE_JOB.update(running=False, done=total, phase='ready',
+                        msg=('复核完成，移除误判 %d 张' if clean else '人物检测完成，共补 %d 张')
+                            % (FACE_JOB.get('removed', 0) if clean else FACE_JOB.get('found', 0)))
+        bump_data()
+    except Exception as e:
+        FACE_JOB.update(running=False, phase='error', msg=str(e)[:200])
+    finally:
+        if con:
+            try:
+                con.close()
+            except Exception:
+                pass
 
 
 def start_content(scope='smart'):
@@ -4393,6 +4687,24 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/content/start':
             ok = start_content((q.get('scope') or ['smart'])[0])
             self._json({'ok': ok, 'job': CONTENT_JOB, 'ocr': ocr_available()}); return
+        if p == '/api/faces/start':
+            ok = start_face_scan((q.get('mode') or [''])[0] == 'clean')
+            self._json({'ok': ok, 'job': FACE_JOB}); return
+        if p == '/api/faces/status':
+            self._json(FACE_JOB); return
+        if p == '/api/open_external':
+            path = (q.get('path') or [''])[0]
+            win = GUI_CTX.get('win')
+            if not path or not win:
+                self._json({'ok': False, 'msg': '窗口未就绪'}, 503); return
+            try:
+                name = os.path.basename(path)
+                win.load_url(GUI_CTX.get('url', '') + '?q=' + quote(name))
+                win.show()
+                win.restore()
+                self._json({'ok': True}); return
+            except Exception as e:
+                self._json({'ok': False, 'msg': str(e)[:120]}, 500); return
         if p == '/api/content/stop':
             CONTENT_JOB['stop'] = True
             self._json({'ok': True}); return
@@ -4681,7 +4993,8 @@ class Handler(BaseHTTPRequestHandler):
         items = [{'id': r[0], 'name': r[1], 'ext': r[2], 'media': r[3], 'size': r[4],
                   'mtime': r[5], 'loc': r[6], 'cat': r[7], 'w': r[8], 'h': r[9], 'path': r[10],
                   'sub': r[11] or '', 'fav': bool(r[12]), 'tags': (r[13] or '').split('|') if r[13] else [],
-                  'auto_tags': (r[14] or '').split(',') if r[14] else [], 'snip': r[15] or ''}
+                  'auto_tags': (r[14] or '').split(',') if r[14] else [], 'snip': r[15] or '',
+                  'why': _match_why(p['q'], r[1], r[10], r[15], r[14] or '')}
                  for r in rows]
         self._json({'total': total, 'items': items, 'offset': offset})
 
@@ -5338,7 +5651,7 @@ def icon_file():
     return None
 
 
-def set_window_icon(title='素材坞', timeout=20):
+def set_window_icon(title=APP_NAME, timeout=20):
     """给原生窗口和任务栏换成自己的图标（WebView2 窗体默认是 Python 图标）"""
     if os.name != 'nt':
         return
@@ -5387,7 +5700,7 @@ def acquire_single_instance(name='Local\\AssetDockWindow'):
     return True
 
 
-def focus_existing_window(title='素材坞'):
+def focus_existing_window(title=APP_NAME):
     if os.name != 'nt':
         return False
     try:
@@ -5447,9 +5760,26 @@ def register_hotkey(callback, key=0x20, mods=0x0003):
     return True
 
 
-def gui():
+def request_existing_open(path):
+    """把“打开方式”带进来的文件路径交给已在运行的窗口。"""
+    try:
+        from urllib.request import urlopen
+        base = find_running()
+        if not base:
+            return False
+        urlopen(base.rstrip('/') + '/api/open_external?path=' + quote(os.path.abspath(path)),
+                timeout=3).read()
+        return True
+    except Exception:
+        return False
+
+
+def gui(open_path=''):
     """原生窗口模式：不开浏览器、不占命令行窗口"""
     if not acquire_single_instance():
+        if open_path and request_existing_open(open_path):
+            print('素材坞已经在运行，已把文件交给原窗口')
+            return
         focus_existing_window()
         print('素材坞已经在运行，已切回原窗口')
         return
@@ -5466,16 +5796,76 @@ def gui():
     try:
         url, _h, scanning = start_http(quiet=True, defer_scan=True)
         start_url = url + ('loading' if scanning else '')
+        if open_path:
+            start_url += ('&' if '?' in start_url else '?') + 'q=' + quote(os.path.basename(open_path))
     except Exception as e:
         url = 'about:blank'
         start_url = 'data:text/html,' + quote('<body style="background:#0f1116;color:#e8ecf4;font-family:sans-serif;padding:40px">'
                                               '<h3>启动失败</h3><pre style="color:#e96">%s</pre></body>' % e)
         scanning = False
-    win = webview.create_window('素材坞', start_url, width=1440, height=920,
+    win = webview.create_window(APP_NAME, start_url, width=1440, height=920,
                                 min_size=(960, 640), background_color='#0f1116')
+    GUI_CTX['win'] = win
+    GUI_CTX['url'] = url
+    quitting = {'v': False}
+    tray_icon = {'v': None}
+
+    def on_closing():
+        # 关闭窗口不退出进程：隐藏到托盘，后台扫描/内容标注继续
+        if quitting['v']:
+            return True
+        try:
+            win.hide()
+        except Exception:
+            pass
+        return False
+
+    def show_window(icon=None, item=None):
+        try:
+            win.show()
+            win.restore()
+        except Exception:
+            pass
+
+    def rescan_now(icon=None, item=None):
+        threading.Thread(target=do_scan, daemon=True).start()
+
+    def quit_app(icon=None, item=None):
+        quitting['v'] = True
+        try:
+            if tray_icon['v']:
+                tray_icon['v'].stop()
+        except Exception:
+            pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    def run_tray():
+        try:
+            import pystray
+            from PIL import Image
+            ico = icon_file()
+            img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
+            menu = pystray.Menu(
+                pystray.MenuItem('打开素材坞 2.0.1', show_window, default=True),
+                pystray.MenuItem('立即补扫', rescan_now),
+                pystray.MenuItem('退出', quit_app),
+            )
+            tray_icon['v'] = pystray.Icon('assetdock-v201', img, APP_NAME, menu)
+            tray_icon['v'].run()
+        except Exception as e:
+            print('托盘启动失败：%s' % e)
+
+    try:
+        win.events.closing += on_closing
+    except Exception as e:
+        print('关闭事件挂载失败：%s' % e)
+    threading.Thread(target=run_tray, daemon=True).start()
 
     def hotkey():
-        focus_existing_window('素材坞')
+        show_window()
         try:
             win.evaluate_js('focusSearchFromHotkey && focusSearchFromHotkey()')
         except Exception:
@@ -5514,6 +5904,11 @@ def main():
         sys.exit(0)
     args = [a for a in sys.argv[1:]]
     cmd = args[0] if args else 'gui'
+    open_path = ''
+    if args and os.path.isfile(args[0]):
+        open_path = args[0]
+        args = ['gui']
+        cmd = 'gui'
     if cmd.startswith('-'):
         args = ['gui'] + args
         cmd = 'gui'
@@ -5522,7 +5917,7 @@ def main():
     elif cmd == 'serve':
         serve(no_open=('--no-open' in args))
     elif cmd == 'gui':
-        gui()
+        gui(open_path)
     else:
         print(__doc__)
 

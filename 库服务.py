@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_NAME = '素材坞 2.0.1'
+APP_NAME = '素材坞 2.0.2'
 GUI_CTX = {'win': None, 'url': ''}
 
 try:
@@ -78,7 +78,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.0.1')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.0.2')
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -5485,6 +5485,15 @@ def scan_in_thread():
         print('扫描失败：%s' % e)
 
 
+def _port_busy(port):
+    """端口已被别的程序占着（包括 0.0.0.0 绑定）就跳过，避免串到别的服务。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.15)
+    try:
+        return s.connect_ex(('127.0.0.1', int(port))) == 0
+    finally:
+        s.close()
+
 def start_http(quiet=False, defer_scan=False):
     """起本地服务（后台线程跑），返回 (url, httpd, scanning)。已经有实例就直接返回它的地址"""
     running = find_running()
@@ -5500,6 +5509,9 @@ def start_http(quiet=False, defer_scan=False):
         raise RuntimeError('缺少 _工具\\app.html')
     port = 8765
     for _ in range(20):
+        if _port_busy(port):
+            port += 1
+            continue
         try:
             httpd = ThreadingHTTPServer(('127.0.0.1', port), Handler)
             break
@@ -5849,11 +5861,11 @@ def gui(open_path=''):
             ico = icon_file()
             img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
             menu = pystray.Menu(
-                pystray.MenuItem('打开素材坞 2.0.1', show_window, default=True),
+                pystray.MenuItem('打开素材坞 2.0.2', show_window, default=True),
                 pystray.MenuItem('立即补扫', rescan_now),
                 pystray.MenuItem('退出', quit_app),
             )
-            tray_icon['v'] = pystray.Icon('assetdock-v201', img, APP_NAME, menu)
+            tray_icon['v'] = pystray.Icon('assetdock-v202', img, APP_NAME, menu)
             tray_icon['v'].run()
         except Exception as e:
             print('托盘启动失败：%s' % e)

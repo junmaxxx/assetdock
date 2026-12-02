@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>素材坞 2.0.2 · 相册</title>
+<link rel="icon" href="data:,">
+<title>素材坞 2.1.0 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -66,6 +67,7 @@
   .ghost:hover{border-color:var(--acc);color:#fff;background:rgba(139,108,255,.1)}
 
   .bar{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .rowbreak{flex-basis:100%;width:100%;height:0;margin:0;padding:0}
   .lab{color:var(--dim2);font-size:11px;letter-spacing:1.4px;margin-right:2px}
   .chip{border:1px solid var(--line);background:rgba(20,24,33,.7);color:var(--dim);padding:5px 12px;
     border-radius:999px;font-size:12px;cursor:pointer;white-space:nowrap;transition:.15s}
@@ -105,6 +107,33 @@
   .al{padding:11px 14px 13px}
   .al b{display:block;font-size:13.5px;font-weight:600;letter-spacing:.3px}
   .al span{display:block;color:var(--dim2);font-size:11px;margin-top:4px}
+
+  /* 素材集合：按项目/客户打包 */
+  .collwrap{margin:0 0 20px}
+  .collhead{display:flex;align-items:baseline;gap:10px;margin:2px 0 10px}
+  .collhead b{font-size:13px;letter-spacing:.5px;color:#d4dbea}
+  .collhead .mini{flex:1}
+  .collhead button{padding:5px 11px;font-size:12px}
+  .collections{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
+  .collcard{flex:0 0 210px;border:1px solid rgba(49,58,76,.6);background:linear-gradient(180deg,#151924,#12151d);
+    border-radius:14px;overflow:hidden;cursor:pointer;text-align:left;padding:0;color:var(--txt);position:relative}
+  .collcard:hover{border-color:rgba(75,209,196,.65);box-shadow:0 12px 30px rgba(0,0,0,.4)}
+  .collcard .mos{height:86px}
+  .collcard .cnt{font-size:10px;padding:2px 7px}
+  .collcard .al{padding:8px 11px 10px}
+  .collcard .al b{font-size:12.5px}
+  .collcard .al span{font-size:10.5px}
+  .collcard .x{position:absolute;right:8px;bottom:8px;z-index:4;width:22px;height:22px;border-radius:50%;
+    border:1px solid rgba(255,255,255,.14);background:rgba(8,10,14,.6);color:#9aa3b5;font-size:13px;line-height:20px;text-align:center}
+  .collcard .x:hover{color:#fff;border-color:#e9608c}
+  .chip.color{padding:4px 9px}
+  .chip.color .sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1px solid rgba(255,255,255,.2)}
+  .planlist{margin-top:8px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:9px;background:#0e1219}
+  .planrow{display:flex;gap:8px;padding:6px 8px;border-bottom:1px solid rgba(49,58,76,.4);font-size:11px;color:#aeb7c9}
+  .planrow:last-child{border-bottom:0}
+  .planrow .old{width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8b93a8}
+  .planrow .new{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .planrow.warn .new{color:#ffb27a}
 
   /* 照片墙 */
   .msec{margin-bottom:8px}
@@ -411,10 +440,11 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.0.2</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.1.0</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
+    <button class="ghost" id="expcoll" style="display:none">导出项目包</button>
     <div class="search" id="searchbox">
       <svg viewBox="0 0 24 24" fill="none" stroke="#8b93a8" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20.5 20.5l-4-4"/></svg>
       <input id="q" placeholder="搜文件名、路径或内容，例如 气球 / 充值 / 角色名">
@@ -440,6 +470,10 @@
 </header>
 
 <main>
+  <div class="collwrap" id="collwrap">
+    <div class="collhead"><b>素材集合</b><span class="mini">按项目/客户把素材分好组，导出时自动带 manifest.csv</span><button class="ghost" id="newcoll">+ 新建集合</button></div>
+    <div class="collections" id="collections"></div>
+  </div>
   <div class="albums" id="albums"></div>
 
   <div id="gridwrap" style="display:none">
@@ -458,13 +492,16 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.0.2 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.1.0 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
   <b id="bcount">已选 0 项</b>
   <span class="hint">右键任一选中项 → 删除 · 整理</span>
   <button id="bops">整理选中…</button>
+  <button id="bcoll">加入集合…</button>
+  <button id="bremcoll" style="display:none">移出集合</button>
+  <button id="bcontact">联系表</button>
   <button id="bclear">退出多选</button>
 </div>
 
@@ -546,6 +583,26 @@
       </div>
       <div class="prog"><i id="contentbar"></i></div>
       <div class="mini" id="contentmsg">索引后可以直接搜截图里的文字。</div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">语义标签 <span id="semstat" class="mini"></span></div>
+      <div class="trow">
+        <button class="ghost" id="semstart">开始后台打标</button>
+        <button class="ghost" id="semstop">停止</button>
+      </div>
+      <div class="prog"><i id="sembar"></i></div>
+      <div class="mini" id="semmsg">给图片补“角色/场景/道具/UI/特效/像素风”标签，后台低优先级运行。</div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">元数据同步</div>
+      <div class="trow">
+        <button class="ghost" id="metaexport">导出标签/收藏/集合</button>
+      </div>
+      <div class="trow">
+        <button class="ghost" id="metaimport">选择另一台的元数据合并</button>
+        <input type="file" id="metafile" accept=".json,application/json" style="display:none">
+      </div>
+      <div class="mini" id="metamsg">只同步元数据，不复制素材；按文件 SHA 匹配，找不到同文件的条目不合并。</div>
     </div>
     <div class="toolsec">
       <div class="tsh">快捷操作</div>
@@ -679,13 +736,30 @@
     <div class="opsec">
       <div class="tsh">批量重命名</div>
       <div class="trow"><input id="rnpattern" class="ipt" value="{name}" placeholder="{name} {n} {date}">
-      <input id="rnstart" class="ipt tiny" value="1" title="起始序号"><button class="ghost" id="rnbtn">执行</button></div>
-      <div class="mini">可用 {name} 原名、{n} 序号、{date} 日期；扩展名会自动保留。</div>
+      <input id="rnstart" class="ipt tiny" value="1" title="起始序号"><button class="ghost" id="rnplan">预览</button><button class="ghost" id="rnbtn">执行</button></div>
+      <div class="mini">可用 {name} 原名、{n} 序号、{date} 日期、{cat} 分类、{sub} 细分；扩展名会自动保留。</div>
+      <div id="rnpreview" class="planlist" style="display:none"></div>
     </div>
     <div class="opsec">
-      <div class="tsh">移动到目录</div>
-      <div class="trow"><input id="mvdest" class="ipt" placeholder="完整路径，例如 D:\素材\气球">
-      <label class="mini"><input type="checkbox" id="mvmkdir"> 不存在就创建</label><button class="ghost" id="mvbtn">移动</button></div>
+      <div class="tsh">归档复制（项目包）</div>
+      <div class="trow"><input id="ardest" class="ipt" placeholder="完整路径，例如 D:\交付\气球项目">
+      <label class="mini"><input type="checkbox" id="arkeep"> 保留分类/细分目录</label></div>
+      <div class="trow"><input id="arpattern" class="ipt" value="{n}_{name}" placeholder="{n}_{name}">
+      <button class="ghost" id="arplan">预览</button><button class="ghost" id="arbtn">复制归档</button></div>
+      <div class="mini">默认复制，不动原文件；归档目录会生成 manifest.csv。</div>
+      <div id="arpreview" class="planlist" style="display:none"></div>
+    </div>
+    <div class="opsec">
+      <div class="tsh">联系表 / 审图页</div>
+      <div class="trow"><select id="cscols" class="sel"><option value="4">4 列</option><option value="5">5 列</option><option value="6" selected>6 列 · 推荐</option><option value="8">8 列</option></select>
+      <select id="csthumb" class="sel"><option value="180">小图 180</option><option value="240" selected>中图 240</option><option value="320">大图 320</option></select>
+      <button class="ghost" id="csbtn">生成 PNG+PDF</button></div>
+      <div class="mini">带文件名、尺寸和媒体类型，输出到 _导出 文件夹。</div>
+    </div>
+    <div class="opsec">
+      <div class="tsh">撤销与元数据</div>
+      <div class="trow"><button class="ghost" id="undobtn">撤销上次批量重命名/归档</button><button class="ghost" id="metaexport2">导出元数据</button></div>
+      <div class="mini">撤销只回滚本软件最近一批操作；复制归档的撤销会删除新副本，不动原文件。</div>
     </div>
     <div class="opsec">
       <div class="tsh">压缩 / 转 WebP</div>
@@ -761,12 +835,13 @@
 <script>
 const PAGE = 120;
 const S = {view:'albums', type:'全部', cat:'全部', loc:'全部', disk:'', sub:'', ext:'', recent:'', q:'', sort:'time',
-           orient:'', alpha:'', tag:'', fav:'', durmax:'', offset:0, total:0, loading:false, end:false, seq:0,
+           orient:'', alpha:'', color:'', tag:'', fav:'', durmax:'', collection:'', collectionName:'',
+           offset:0, total:0, loading:false, end:false, seq:0,
            lastMonth:'', title:'全部素材', items:[]};
 let ALB = [];
 let SUBS = [];
 let SIM_ITEMS = null;
-let FACETS = {tags:[], fav:0, trash:0, meta:{}};
+let FACETS = {tags:[], colors:[], fav:0, trash:0, meta:{}};
 const grid = document.getElementById('grid');
 const more = document.getElementById('more');
 const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -776,7 +851,7 @@ function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.
 
 async function loadFacets(){
   const fp = new URLSearchParams();
-  ['type','cat','loc','disk','sub','tag','fav','q','orient','minw','minh','alpha','durmin','durmax','recent','ext']
+  ['type','cat','loc','disk','sub','tag','fav','q','orient','minw','minh','alpha','durmin','durmax','recent','ext','color','collection']
     .forEach(k => { if (S[k]) fp.set(k, S[k]); });
   const r = await fetch('/api/facets?' + fp.toString()).then(r=>r.json());
   FACETS = r;
@@ -790,7 +865,7 @@ async function loadFacets(){
   const types = ['全部','图片','视频','音频','文档'];
   let h = '<span class="lab">类型</span>' + types.map(t =>
     '<button class="chip'+(S.type===t?' on':'')+'" data-k="t" data-v="'+t+'">'+t+(m[t]?'<i>'+num(m[t])+'</i>':'')+'</button>').join('');
-  h += '<span class="lab" style="margin-left:10px">分类</span>' +
+  h += '<span class="rowbreak"></span><span class="lab">分类</span>' +
     '<button class="chip'+(S.cat==='全部'?' on':'')+'" data-k="c" data-v="全部">全部</button>' +
     r.cats.filter(c => c.n > 0 || c.k === S.cat).map(c => '<button class="chip'+(S.cat===c.k?' on':'')+'" data-k="c" data-v="'+esc(c.k)+'">'+esc(c.k)+'<i>'+num(c.n)+'</i></button>').join('');
   document.getElementById('chips').innerHTML = h;
@@ -812,6 +887,11 @@ function renderTagChips(){
   let h = '<span class="lab">标签</span>' +
     '<button class="chip fav'+(S.fav?' on':'')+'" data-tagfav="1">★ 收藏<i>'+num(FACETS.fav||0)+'</i></button>';
   h += tags.map(t => '<button class="chip t'+(S.tag===t.name?' on':'')+'" data-tag="'+esc(t.name)+'">#'+esc(t.name)+'<i>'+num(t.n)+'</i></button>').join('');
+  const colors = (FACETS.colors || []).filter(c => c.n > 0 || c.hex === S.color).slice(0, 14);
+  if (colors.length) {
+    h += '<span class="lab" style="margin-left:8px">主色</span>' +
+      colors.map(c => '<button class="chip color'+(S.color===c.hex?' on':'')+'" data-color="'+esc(c.hex)+'" title="主色 '+esc(c.hex)+' · '+num(c.n)+' 个"><span class="sw" style="background:'+esc(c.hex)+'"></span>'+esc(c.hex)+'<i>'+num(c.n)+'</i></button>').join('');
+  }
   h += '<span class="lab" style="margin-left:8px">属性</span>' +
     '<button class="chip'+(S.orient==='square'?' on':'')+'" data-prop="orient" data-v="square">方图</button>' +
     '<button class="chip'+(S.orient==='portrait'?' on':'')+'" data-prop="orient" data-v="portrait">竖图</button>' +
@@ -826,6 +906,7 @@ document.getElementById('tagchips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
   if (b.dataset.tagfav) S.fav = S.fav ? '' : '1';
   else if (b.dataset.tag) S.tag = S.tag === b.dataset.tag ? '' : b.dataset.tag;
+  else if (b.dataset.color) S.color = S.color === b.dataset.color ? '' : b.dataset.color;
   else if (b.dataset.prop === 'orient') S.orient = S.orient === b.dataset.v ? '' : b.dataset.v;
   else if (b.dataset.prop === 'alpha') S.alpha = S.alpha ? '' : '1';
   else if (b.dataset.prop === 'durmax') S.durmax = S.durmax ? '' : b.dataset.v;
@@ -835,7 +916,7 @@ document.getElementById('tagchips').addEventListener('click', e => {
       toast('属性索引还在后台补建，结果可能不全');
     }
   }
-  S.title = S.tag ? ('#' + S.tag) : (S.fav ? '★ 我的收藏' : (S.orient || S.alpha || S.durmax ? '属性筛选' : S.title));
+  S.title = S.tag ? ('#' + S.tag) : (S.fav ? '★ 我的收藏' : (S.orient || S.alpha || S.color || S.durmax ? '属性筛选' : S.title));
   showGrid(); refreshChips(); renderTagChips(); resetAndLoad();
 });
 
@@ -887,6 +968,100 @@ document.getElementById('subchips').addEventListener('click', e => {
   showGrid(); refreshChips(); resetAndLoad(); renderSubchips();
 });
 
+let COLLS = [];
+async function loadCollections(){
+  let r = {collections:[]};
+  try { r = await fetch('/api/collections').then(x=>x.json()); } catch(e) {}
+  COLLS = r.collections || [];
+  const box = document.getElementById('collections');
+  if (!COLLS.length) {
+    box.innerHTML = '<div class="mini" style="padding:10px 2px">还没有集合。选中素材后点“加入集合…”，或在这里新建。</div>';
+    return;
+  }
+  box.innerHTML = COLLS.map(c => {
+    const covers = (c.covers || []).slice(0,4);
+    const cells = covers.map(id => '<div><img loading="lazy" src="/thumb/'+id+'" alt="" onerror="this.parentNode.classList.add(\'bad\');this.remove()"></div>').join('')
+      + Array(Math.max(0,4-covers.length)).fill('<div><span class="ph">▨</span></div>').join('');
+    return '<button class="collcard" data-cid="'+c.id+'"><div class="mos">'+cells+
+      '<span class="cnt">'+num(c.n)+'</span></div>'+
+      '<div class="al"><b>'+esc(c.name)+'</b><span>'+num(c.n)+' 个素材 · 可导出项目包</span></div>'+
+      '<span class="x" data-delcoll="'+c.id+'" title="删除集合">×</span></button>';
+  }).join('');
+}
+
+function applyCollection(c){
+  S.collection = String(c.id); S.collectionName = c.name;
+  S.type = '全部'; S.cat = '全部'; S.loc = '全部'; S.disk = ''; S.sub = ''; S.ext = ''; S.recent = '';
+  S.tag = ''; S.fav = ''; S.orient = ''; S.alpha = ''; S.color = ''; S.durmax = '';
+  S.q = ''; document.getElementById('q').value = '';
+  S.title = c.name;
+  showGrid(); refreshChips(); resetAndLoad(); renderTagChips();
+}
+
+document.getElementById('newcoll').onclick = async () => {
+  const name = await opDialog('新建素材集合', '给这个项目/客户起个名字，例如 气球冲冲冲 · UI', '', '新建');
+  if (name === null) return;
+  const nm = String(name).trim(); if (!nm) { toast('集合名不能为空'); return; }
+  const r = await fetch('/api/collection/create?name=' + encodeURIComponent(nm), {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已新建集合：' + nm) : (r.msg || '新建失败'));
+  if (r.ok) loadCollections();
+};
+
+document.getElementById('collections').addEventListener('click', async e => {
+  const del = e.target.closest('[data-delcoll]');
+  if (del) {
+    e.preventDefault(); e.stopPropagation();
+    const cid = +del.dataset.delcoll;
+    const c = COLLS.find(x => x.id === cid); if (!c) return;
+    const ok = await opDialog('删除素材集合', '删除「' + c.name + '」这个集合？只删除分组关系，不会删除任何素材文件。', null, '删除', true);
+    if (!ok) return;
+    const r = await fetch('/api/collection/delete?cid=' + cid, {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+    toast(r.ok ? '集合已删除' : (r.msg || '删除失败'));
+    if (r.ok) loadCollections();
+    return;
+  }
+});
+document.getElementById('collections').addEventListener('click', e => {
+  if (e.target.closest('[data-delcoll]')) return;
+  const card = e.target.closest('.collcard'); if (!card) return;
+  const c = COLLS.find(x => String(x.id) === card.dataset.cid); if (!c) return;
+  applyCollection(c);
+});
+
+document.getElementById('expcoll').onclick = async () => {
+  if (!S.collection) { toast('先进入一个集合'); return; }
+  const dest = await opDialog('导出项目包', '输出目录（留空则自动放到 _导出\\集合名_日期）。会复制素材并生成 manifest.csv，原文件不动。', '', '开始导出');
+  if (dest === null) return;
+  toast('正在复制导出，素材多时需要一会儿…');
+  const r = await fetch('/api/collection/export?cid=' + S.collection + '&dest=' + encodeURIComponent(String(dest || '')), {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已导出 ' + r.count + ' 个到 ' + r.path) : (r.msg || '导出失败'));
+  if (r.ok) loadCollections();
+};
+
+async function addSelectedToCollection(){
+  const ids = [...selSet]; if (!ids.length) { toast('先选中素材'); return; }
+  const name = await opDialog('加入素材集合', '输入集合名；不存在会自动新建。当前集合：' + (S.collectionName || '无'), S.collectionName || '', '加入');
+  if (name === null) return;
+  const nm = String(name).trim(); if (!nm) { toast('集合名不能为空'); return; }
+  const r = await fetch('/api/collection/add?ids=' + ids.join(',') + '&name=' + encodeURIComponent(nm), {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已加入「' + r.name + '」· ' + r.count + ' 个') : (r.msg || '加入失败'));
+  if (r.ok) loadCollections();
+}
+document.getElementById('bcoll').onclick = addSelectedToCollection;
+document.getElementById('bremcoll').onclick = async () => {
+  const ids = [...selSet]; if (!ids.length || !S.collection) return;
+  const r = await fetch('/api/collection/remove?cid=' + S.collection + '&ids=' + ids.join(','), {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已移出 ' + r.removed + ' 个') : (r.msg || '移出失败'));
+  if (r.ok) { selSet.clear(); batchMode = false; paintSel(); loadCollections(); resetAndLoad(); }
+};
+document.getElementById('bcontact').onclick = async () => {
+  const ids = [...selSet]; if (!ids.length) { toast('先选中素材'); return; }
+  toast('正在生成联系表…');
+  const r = await fetch('/api/contactsheet?ids=' + ids.join(',') + '&cols=6&thumb=240&pdf=1', {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已生成 ' + r.count + ' 张 · ' + r.png) : (r.msg || '生成失败'));
+};
+
+
 async function loadAlbums(){
   const r = await fetch('/api/albums').then(r=>r.json());
   ALB = r.albums;
@@ -903,7 +1078,8 @@ async function loadAlbums(){
 function applyAlbum(a){
   const sp = a.spec || {};
   S.type = sp.type || '全部'; S.cat = sp.cat || '全部'; S.sub = sp.sub || ''; S.ext = sp.ext || ''; S.recent = sp.recent || '';
-  S.tag = sp.tag || ''; S.fav = sp.fav || ''; S.orient = ''; S.alpha = ''; S.durmax = '';
+  S.tag = sp.tag || ''; S.fav = sp.fav || ''; S.orient = ''; S.alpha = ''; S.durmax = ''; S.color = '';
+  S.collection = ''; S.collectionName = '';
   S.loc = '全部'; S.q = ''; document.getElementById('q').value = '';
   S.title = a.name;
   showGrid(); refreshChips(); resetAndLoad(); renderSubchips(); renderTagChips();
@@ -930,6 +1106,7 @@ function refreshChips(){
   document.querySelectorAll('#tagchips .chip').forEach(c => {
     if (c.dataset.tagfav) c.classList.toggle('on', !!S.fav);
     else if (c.dataset.tag) c.classList.toggle('on', c.dataset.tag === S.tag);
+    else if (c.dataset.color) c.classList.toggle('on', c.dataset.color === S.color);
     else if (c.dataset.prop === 'orient') c.classList.toggle('on', c.dataset.v === S.orient);
     else if (c.dataset.prop === 'alpha') c.classList.toggle('on', !!S.alpha);
     else if (c.dataset.prop === 'durmax') c.classList.toggle('on', c.dataset.v === S.durmax);
@@ -939,23 +1116,29 @@ function refreshChips(){
 function showGrid(){
   S.view = 'grid';
   document.getElementById('albums').style.display = 'none';
+  document.getElementById('collwrap').style.display = 'none';
   document.getElementById('gridwrap').style.display = 'block';
   document.getElementById('back').style.display = '';
+  document.getElementById('expcoll').style.display = S.collection ? '' : 'none';
 }
 function showAlbums(){
   S.view = 'albums';
+  S.collection = ''; S.collectionName = '';
   document.getElementById('albums').style.display = '';
+  document.getElementById('collwrap').style.display = '';
   document.getElementById('gridwrap').style.display = 'none';
   document.getElementById('back').style.display = 'none';
+  document.getElementById('expcoll').style.display = 'none';
   document.getElementById('gtitle').textContent = '';
   loadAlbums();
+  loadCollections();
 }
 document.getElementById('back').onclick = () => { showAlbums(); S.q=''; document.getElementById('q').value=''; };
 
 document.getElementById('sortsel').addEventListener('change', e => { S.sort = e.target.value; resetAndLoad(); });
 document.getElementById('reset').addEventListener('click', () => {
   S.type='全部'; S.cat='全部'; S.loc='全部'; S.disk=''; S.sub=''; S.ext=''; S.recent=''; S.q=''; S.sort='time'; S.title='全部素材';
-  S.tag=''; S.fav=''; S.orient=''; S.alpha=''; S.durmax='';
+  S.tag=''; S.fav=''; S.orient=''; S.alpha=''; S.color=''; S.durmax=''; S.collection=''; S.collectionName='';
   document.getElementById('q').value=''; document.getElementById('sortsel').value='time';
   selSet.clear(); batchMode=false; paintSel();
   refreshChips(); renderTagChips(); showAlbums();
@@ -1154,7 +1337,8 @@ async function loadMore(){
   const seq = S.seq;
   const qs = new URLSearchParams({type:S.type, cat:S.cat, loc:S.loc, disk:S.disk, sub:S.sub, q:S.q, sort:S.sort,
                                   ext:S.ext, recent:S.recent, tag:S.tag, fav:S.fav, orient:S.orient,
-                                  alpha:S.alpha, durmax:S.durmax, offset:S.offset, limit:PAGE});
+                                  alpha:S.alpha, color:S.color, collection:S.collection, durmax:S.durmax,
+                                  offset:S.offset, limit:PAGE});
   try {
     const r = await fetch('/api/items?'+qs).then(r=>r.json());
     if (seq !== S.seq) return;
@@ -1235,6 +1419,7 @@ function paintSel(){
   bar.classList.toggle('on', n > 0);
   document.getElementById('bcount').textContent = '已选 ' + n + ' 项';
   document.getElementById('bclear').textContent = '退出多选';
+  document.getElementById('bremcoll').style.display = S.collection ? '' : 'none';
   const sm = document.getElementById('selmode');
   sm.textContent = batchMode ? '退出批量' : '批量选择';
   sm.classList.toggle('act', batchMode);
@@ -1976,7 +2161,8 @@ document.getElementById('rnbtn').onclick = async () => {
   toast(r.ok ? ('已重命名 '+r.renamed+' 个'+(r.failed.length?'，失败 '+r.failed.length:'')) : (r.msg||'失败'));
   if (r.ok) { closePanel('opsdlg'); selSet.clear(); batchMode=false; paintSel(); loadFacets(); resetAndLoad(); }
 };
-document.getElementById('mvbtn').onclick = async () => {
+const mvbtnEl = document.getElementById('mvbtn');
+if (mvbtnEl) mvbtnEl.onclick = async () => {
   const ids = [...selSet]; if (!ids.length) return;
   const dest = document.getElementById('mvdest').value.trim();
   if (!dest) { toast('请填写目标文件夹完整路径'); return; }
@@ -2457,6 +2643,96 @@ document.getElementById('wmreveal').onclick = () => {
   if (wmResultId) fetch('/api/reveal/' + wmResultId, {method:'POST'}).catch(()=>{});
 };
 
+/* ---------- 集合 / 联系表 / 归档 / 元数据 ---------- */
+async function showRenamePlan(boxId, mode){
+  const ids = [...selSet]; if (!ids.length) { toast('先选中素材'); return; }
+  const pattern = (mode === 'archive' ? document.getElementById('arpattern') : document.getElementById('rnpattern')).value.trim();
+  if (!pattern) { toast('命名模板不能为空'); return; }
+  const dest = mode === 'archive' ? document.getElementById('ardest').value.trim() : '';
+  if (mode === 'archive' && !dest) { toast('请填写归档目录'); return; }
+  const keep = mode === 'archive' && document.getElementById('arkeep').checked ? 1 : 0;
+  const start = document.getElementById('rnstart').value || 1;
+  const r = await fetch('/api/batchrename/plan?ids='+ids.join(',')+'&pattern='+encodeURIComponent(pattern)+
+    '&start='+start+'&dest='+encodeURIComponent(dest)+'&mode='+mode+'&keep_tree='+keep, {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  const box = document.getElementById(boxId);
+  if (!r.ok) { toast(r.msg || '预览失败'); box.style.display='none'; return; }
+  box.style.display = '';
+  box.innerHTML = r.items.map(x => x.ok
+    ? '<div class="planrow'+(x.conflict?' warn':'')+'"><span class="old" title="'+esc(x.old_path)+'">'+esc(x.old)+'</span><span class="new" title="'+esc(x.target)+'">'+esc(x.name)+(x.conflict?' · 已存在':'')+'</span></div>'
+    : '<div class="planrow warn"><span class="old">'+esc(x.msg||'不可用')+'</span><span class="new"></span></div>').join('');
+  toast('预览：' + r.items.filter(x=>x.ok).length + ' 个可执行' + (r.conflicts ? '，' + r.conflicts + ' 个同名会加序号' : '') + (r.invalid ? '，' + r.invalid + ' 个文件丢失' : ''));
+}
+document.getElementById('rnplan').onclick = () => showRenamePlan('rnpreview', 'rename');
+document.getElementById('arplan').onclick = () => showRenamePlan('arpreview', 'archive');
+document.getElementById('arbtn').onclick = async () => {
+  const ids = [...selSet]; if (!ids.length) return;
+  const dest = document.getElementById('ardest').value.trim();
+  if (!dest) { toast('请填写归档目录'); return; }
+  const keep = document.getElementById('arkeep').checked ? 1 : 0;
+  const pattern = document.getElementById('arpattern').value.trim() || '{n}_{name}';
+  const ok = await opDialog('归档复制', '把 '+ids.length+' 个素材复制到：\n'+dest+'\n原文件不动，会生成 manifest.csv。', null, '复制归档', false);
+  if (!ok) return;
+  toast('正在复制归档…');
+  const r = await fetch('/api/batcharchive?ids='+ids.join(',')+'&dest='+encodeURIComponent(dest)+
+    '&pattern='+encodeURIComponent(pattern)+'&keep_tree='+keep, {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已归档 '+r.count+' 个到 '+r.path) : (r.msg||'归档失败'));
+  if (r.ok) { closePanel('opsdlg'); selSet.clear(); batchMode=false; paintSel(); loadFacets(); }
+};
+document.getElementById('csbtn').onclick = async () => {
+  const ids = [...selSet]; if (!ids.length) { toast('先选中素材'); return; }
+  const cols = document.getElementById('cscols').value;
+  const thumb = document.getElementById('csthumb').value;
+  toast('正在生成联系表…');
+  const r = await fetch('/api/contactsheet?ids='+ids.join(',')+'&cols='+cols+'&thumb='+thumb+'&pdf=1', {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已生成 '+r.count+' 张 · '+r.png) : (r.msg||'生成失败'));
+};
+document.getElementById('undobtn').onclick = async () => {
+  const r = await fetch('/api/batchundo', {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已撤销 '+r.restored+' 个') : (r.msg||'没有可撤销的操作'));
+  if (r.ok) { loadFacets(); loadCollections(); if (S.view==='grid') resetAndLoad(); }
+};
+async function exportMeta(){
+  const r = await fetch('/api/meta/export', {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已导出 '+r.items+' 条元数据到 '+r.path) : (r.msg||'导出失败'));
+  if (r.ok) document.getElementById('metamsg').textContent = '已导出：' + r.path;
+}
+document.getElementById('metaexport').onclick = exportMeta;
+document.getElementById('metaexport2').onclick = exportMeta;
+document.getElementById('metaimport').onclick = () => document.getElementById('metafile').click();
+document.getElementById('metafile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  let d;
+  try { d = JSON.parse(await f.text()); } catch(err) { toast('不是有效的 JSON'); return; }
+  const r = await fetch('/api/meta/merge', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(d)})
+    .then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? ('已合并：标签 '+r.tags+' · 收藏 '+r.fav+' · 集合 '+r.collections) : (r.msg||'合并失败'));
+  if (r.ok) { loadFacets(); loadCollections(); if (S.view==='grid') resetAndLoad(); }
+};
+
+/* 语义标签 */
+let semTimer = null;
+async function pollSemantic(){
+  const st = await fetch('/api/semantic/status').then(x=>x.json()).catch(()=>({job:{}}));
+  const j = st.job || {};
+  const pct = j.total ? Math.min(100, Math.round((j.done||0)/j.total*100)) : (j.phase==='ready'?100:0);
+  document.getElementById('sembar').style.width = pct+'%';
+  document.getElementById('semstat').textContent = j.running ? '运行中' : (j.phase==='ready'?'完成':(j.phase==='stopped'?'已停止':''));
+  document.getElementById('semmsg').textContent = j.running ? (j.phase+' '+(j.done||0)+'/'+(j.total||0)+' · '+(j.msg||'')) : (j.msg || ('待打标 '+num(st.pending||0)+' 张 · '+(st.vision?'模型可用':'模型不可用')));
+  if (j.running && !semTimer) semTimer = setInterval(pollSemantic, 1200);
+  if (!j.running && semTimer) { clearInterval(semTimer); semTimer = null; }
+}
+document.getElementById('semstart').onclick = async () => {
+  const r = await fetch('/api/semantic/start', {method:'POST'}).then(x=>x.json()).catch(()=>({ok:false}));
+  toast(r.ok ? '已开始后台打标' : (r.msg || '已经在运行或模型不可用'));
+  pollSemantic();
+};
+document.getElementById('semstop').onclick = async () => {
+  await fetch('/api/semantic/stop', {method:'POST'});
+  toast('已请求停止，当前进度会保存');
+};
+pollSemantic();
+
 /* ---------- 内容索引 ---------- */
 let contentTimer = null;
 async function pollContent(){
@@ -2493,7 +2769,7 @@ window.focusSearchFromHotkey = function(){
 };
 
 (async function(){
-  await Promise.all([loadFacets(), loadAlbums()]);
+  await Promise.all([loadFacets(), loadAlbums(), loadCollections()]);
   const u = new URLSearchParams(location.search);
   const ak = u.get('album');
   if (ak) { const a = ALB.find(x => x.key === ak); if (a) applyAlbum(a); return; }

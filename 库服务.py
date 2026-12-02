@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_NAME = '素材坞 2.0.2'
+APP_NAME = '素材坞 2.1.0'
 GUI_CTX = {'win': None, 'url': ''}
 
 try:
@@ -63,6 +63,7 @@ THUMB_DIR = os.path.join(IDX, '缩略图')
 PREVIEW_DIR = os.path.join(IDX, '预览缓存')
 PLAY_DIR = os.path.join(IDX, '播放缓存')
 TRASH_DIR = os.path.join(IDX, '待删除')
+EXPORT_DIR = os.path.join(BASE, '_导出')
 TOOLS = os.path.join(BASE, '_工具')
 APP_HTML = os.path.join(TOOLS, 'app.html')
 
@@ -78,7 +79,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.0.2')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.1.0')
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -358,13 +359,13 @@ def load_list(name, default):
 
 
 def ensure_dirs():
-    for d in (IDX, THUMB_DIR, DISCOVER_DIR, DISCOVER_QUAR, DISCOVER_THUMB):
+    for d in (IDX, THUMB_DIR, DISCOVER_DIR, DISCOVER_QUAR, DISCOVER_THUMB, EXPORT_DIR):
         os.makedirs(d, exist_ok=True)
     _clean_discover_quarantine()
 
 
-def connect():
-    con = sqlite3.connect(DB, timeout=30)
+def connect(timeout=30):
+    con = sqlite3.connect(DB, timeout=timeout)
     con.execute('PRAGMA journal_mode=WAL')
     con.execute('PRAGMA synchronous=NORMAL')
     con.execute('PRAGMA temp_store=MEMORY')
@@ -387,6 +388,9 @@ def connect():
             'meta_state': 'INTEGER DEFAULT 0',
             'auto_tags': "TEXT DEFAULT ''",
             'vision_state': 'INTEGER DEFAULT 0',
+            'semantic_state': 'INTEGER DEFAULT 0',
+            'colors': "TEXT DEFAULT ''",
+            'exported_at': 'INTEGER DEFAULT 0',
         }
         for name, ddl in extra.items():
             if name not in cols:
@@ -395,9 +399,21 @@ def connect():
         con.execute('CREATE INDEX IF NOT EXISTS idx_sha ON items(sha)')
         con.execute('CREATE INDEX IF NOT EXISTS idx_size ON items(size)')
         con.execute('CREATE INDEX IF NOT EXISTS idx_meta_state ON items(media, meta_state)')
+        con.execute('CREATE INDEX IF NOT EXISTS idx_semantic_state ON items(media, semantic_state)')
         con.execute('CREATE TABLE IF NOT EXISTS feedback ('
                     'id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, q TEXT, verdict TEXT, ts INTEGER)')
         con.execute('CREATE INDEX IF NOT EXISTS idx_feedback ON feedback(item_id, verdict)')
+        con.execute('CREATE TABLE IF NOT EXISTS collections ('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, '
+                    'cover_id INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)')
+        con.execute('CREATE TABLE IF NOT EXISTS collection_items ('
+                    'collection_id INTEGER NOT NULL, item_id INTEGER NOT NULL, added_at INTEGER DEFAULT 0, '
+                    'PRIMARY KEY(collection_id, item_id))')
+        con.execute('CREATE INDEX IF NOT EXISTS idx_collection_items ON collection_items(collection_id, added_at)')
+        con.execute('CREATE TABLE IF NOT EXISTS rename_log ('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT, item_id INTEGER, '
+                    'old_path TEXT, new_path TEXT, mode TEXT, ts INTEGER)')
+        con.execute('CREATE INDEX IF NOT EXISTS idx_rename_log ON rename_log(batch)')
         con.commit()
         _MIGRATED = True
     return con
@@ -429,6 +445,11 @@ CREATE TABLE IF NOT EXISTS items(
   hash_mtime INTEGER DEFAULT 0,
   content_mtime INTEGER DEFAULT 0,
   meta_state INTEGER DEFAULT 0,
+  auto_tags TEXT DEFAULT '',
+  vision_state INTEGER DEFAULT 0,
+  semantic_state INTEGER DEFAULT 0,
+  colors TEXT DEFAULT '',
+  exported_at INTEGER DEFAULT 0,
   seen_run INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_media ON items(media);
@@ -469,6 +490,31 @@ CREATE TABLE IF NOT EXISTS trash(
   fav INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_trash_batch ON trash(batch);
+
+CREATE TABLE IF NOT EXISTS collections(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  cover_id INTEGER DEFAULT 0,
+  created_at INTEGER DEFAULT 0,
+  updated_at INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS collection_items(
+  collection_id INTEGER NOT NULL,
+  item_id INTEGER NOT NULL,
+  added_at INTEGER DEFAULT 0,
+  PRIMARY KEY(collection_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_collection_items ON collection_items(collection_id, added_at);
+CREATE TABLE IF NOT EXISTS rename_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch TEXT,
+  item_id INTEGER,
+  old_path TEXT,
+  new_path TEXT,
+  mode TEXT,
+  ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_rename_log ON rename_log(batch);
 """
 
 
@@ -545,6 +591,7 @@ def do_scan(full=False):
             'w=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.w END, '
             'h=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.h END, '
             'alpha=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.alpha END, '
+            'colors=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN \'\' ELSE items.colors END, '
             'dur=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.dur END, '
             'meta_state=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.meta_state END',
             batch)
@@ -893,8 +940,30 @@ def _alpha_of(path, ext):
         return 0
 
 
+def _colors_of(path, ext):
+    """提取图片主色 Top5（十六进制），透明像素忽略。用于“找同色系素材”。"""
+    if ext == '.svg':
+        return ''
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert('RGBA')
+            im.thumbnail((72, 72))
+            buckets = {}
+            for r, g, b, a in im.getdata():
+                if a < 32:
+                    continue
+                # 32 级量化，避免同一色系被拆成几十个近似色
+                key = ((r // 32) * 32 + 16, (g // 32) * 32 + 16, (b // 32) * 32 + 16)
+                buckets[key] = buckets.get(key, 0) + 1
+        top = sorted(buckets.items(), key=lambda kv: -kv[1])[:5]
+        return ','.join('#%02X%02X%02X' % k for k, _n in top)
+    except Exception:
+        return ''
+
+
 def _image_metadata(path, ext):
-    """返回 (w,h,alpha)。优先 imagesize 读文件头，失败再退回 Pillow。"""
+    """返回 (w,h,alpha,colors)。优先 imagesize 读文件头，失败再退回 Pillow。"""
     w = h = 0
     if imagesize is not None:
         try:
@@ -908,13 +977,13 @@ def _image_metadata(path, ext):
                 w, h = im.size
         except Exception:
             w = h = 0
-    return int(w or 0), int(h or 0), _alpha_of(path, ext)
+    return int(w or 0), int(h or 0), _alpha_of(path, ext), _colors_of(path, ext)
 
 
 def meta_pending():
     con = connect()
     try:
-        img = con.execute("SELECT COUNT(*) FROM items WHERE media='图片' AND meta_state=0").fetchone()[0]
+        img = con.execute("SELECT COUNT(*) FROM items WHERE media='图片' AND (meta_state=0 OR colors='')").fetchone()[0]
         vid = con.execute("SELECT COUNT(*) FROM items WHERE media='视频' AND meta_state=0").fetchone()[0]
     finally:
         con.close()
@@ -943,17 +1012,17 @@ def _meta_worker():
         while True:
             con = connect()
             rows = con.execute(
-                "SELECT id,path,ext,media FROM items WHERE meta_state=0 "
+                "SELECT id,path,ext,media FROM items WHERE (meta_state=0 OR (media='图片' AND colors='')) "
                 "AND media IN ('图片','视频') ORDER BY media LIMIT 60").fetchall()
             if not rows:
                 con.close()
                 break
             for item_id, path, ext, media in rows:
                 if media == '图片':
-                    w, h, alpha = _image_metadata(path, (ext or '').lower())
+                    w, h, alpha, colors = _image_metadata(path, (ext or '').lower())
                     if w and h:
-                        con.execute('UPDATE items SET w=?,h=?,alpha=?,meta_state=1 WHERE id=?',
-                                    (w, h, alpha, item_id))
+                        con.execute('UPDATE items SET w=?,h=?,alpha=?,colors=?,meta_state=1 WHERE id=?',
+                                    (w, h, alpha, colors or '-', item_id))
                     else:
                         con.execute('UPDATE items SET meta_state=2 WHERE id=?', (item_id,))
                 else:
@@ -963,7 +1032,7 @@ def _meta_worker():
                                     (float(dur), item_id))
                     else:
                         con.execute('UPDATE items SET meta_state=2 WHERE id=?', (item_id,))
-            con.commit()
+                con.commit()
             con.close()
             done += len(rows)
             META_JOB.update(done=done, total=max(META_JOB.get('total', 0), done),
@@ -1069,6 +1138,25 @@ def _filter(p):
             pass
     if p.get('alpha'):
         where.append('alpha=1')
+    if p.get('color'):
+        c = (p.get('color') or '').strip().upper()
+        if re.match(r'^#[0-9A-F]{6}$', c):
+            where.append("colors LIKE ?"); args.append('%' + c + '%')
+    if p.get('collection'):
+        try:
+            cid = int(p.get('collection'))
+            where.append('EXISTS (SELECT 1 FROM collection_items ci '
+                         'WHERE ci.item_id=items.id AND ci.collection_id=?)')
+            args.append(cid)
+        except (TypeError, ValueError):
+            pass
+    if p.get('unuseddays'):
+        try:
+            days = int(p.get('unuseddays'))
+            where.append('(exported_at=0 OR exported_at<?)')
+            args.append(int(time.time()) - 86400 * days)
+        except ValueError:
+            pass
     if p.get('durmin'):
         try:
             where.append('dur>=?'); args.append(float(p['durmin']))
@@ -2405,6 +2493,61 @@ def gender_of(path, box=None, kps=None, threshold=0.65):
         return ''
 
 
+_SCENE_KEYS = (
+    'alp', 'valley', 'lakeside', 'seashore', 'cliff', 'geyser', 'promontory', 'sandbar',
+    'volcano', 'castle', 'palace', 'lighthouse', 'church', 'monastery', 'barn', 'greenhouse',
+    'boathouse', 'triumphal arch', 'suspension bridge', 'viaduct', 'dam', 'desert', 'forest',
+    'mountain', 'street', 'pier', 'cave', 'waterfall', 'roof', 'garden', 'park',
+)
+_PROP_KEYS = (
+    'joystick', 'game controller', 'computer mouse', 'keyboard', 'laptop', 'monitor', 'screen',
+    'television', 'cellular telephone', 'remote control', 'headphone', 'camera', 'lens',
+    'bottle', 'cup', 'mug', 'plate', 'bowl', 'fork', 'knife', 'spoon', 'chopsticks',
+    'hammer', 'screwdriver', 'wrench', 'power drill', 'backpack', 'umbrella', 'sword',
+    'shield', 'bow', 'arrow', 'dice', 'ball', 'toy', 'carton', 'packet', 'basket',
+)
+
+
+def _semantic_extra(path, tags, labels):
+    """在原有视觉标签上补“角色/场景/道具/UI/特效/像素风”，用于素材分类。"""
+    extra = []
+    if any(t in tags for t in ('人物', '女性', '男性')):
+        extra.append('角色')
+    low = ' | '.join((labels or [])).lower()
+    if any(k in low for k in _SCENE_KEYS):
+        extra.append('场景')
+    if any(k in low for k in _PROP_KEYS):
+        extra.append('道具')
+    try:
+        from PIL import Image, ImageFilter
+        ext = os.path.splitext(path)[1].lower()
+        alpha = _alpha_of(path, ext)
+        with Image.open(path) as im:
+            im = im.convert('RGB')
+            im.thumbnail((96, 96))
+            cols = im.getcolors(512)
+            ncolors = len(cols) if cols else 512
+            edge = im.convert('L').filter(ImageFilter.FIND_EDGES)
+            epx = list(edge.getdata())
+            ed = sum(epx) / max(1, len(epx))
+            hsv = im.convert('HSV')
+            spx = [p[1] for p in hsv.getdata()]
+            sat = sum(spx) / max(1, len(spx))
+        if alpha and ncolors <= 64 and ed < 18:
+            extra.append('UI')
+        if alpha and sat > 0.45 and ed > 10:
+            extra.append('特效')
+        if ncolors <= 64 and ed > 28:
+            extra.append('像素风')
+    except Exception:
+        pass
+    out = []
+    for t in extra:
+        if t not in tags and t not in out:
+            out.append(t)
+    return out
+
+
 def vision_tags(path):
     """本地 MobileNetV2 视觉标签：给图片贴“手柄/鼠标/茶/蜂蜜”这类能搜的标签。"""
     if not vision_available():
@@ -2430,11 +2573,13 @@ def vision_tags(path):
         out = sess.run(None, {inp: arr})[0][0]
         out = np.exp(out - out.max())
         out = out / out.sum()
-        top = out.argsort()[-5:][::-1]
+        top = out.argsort()[-6:][::-1]
         tags = []
+        labels = []
         for idx in top:
             conf = float(out[idx])
             label = _VISION['labels'][int(idx)] if int(idx) < len(_VISION['labels']) else ''
+            labels.append(label)
             tag = _vision_tag_for(label)
             if conf < (0.05 if tag == '人物' else 0.12):
                 continue
@@ -2449,7 +2594,10 @@ def vision_tags(path):
             gender = gender_of(path, box, kps)
             if gender:
                 tags.insert(0, gender)
-        return tags[:3], ''
+        for t in _semantic_extra(path, tags, labels):
+            if t not in tags:
+                tags.append(t)
+        return tags[:6], ''
     except Exception as e:
         return [], str(e)[:120]
 
@@ -2619,7 +2767,400 @@ def _content_worker(scope):
                 pass
 
 
+SEMANTIC_TAGS = {'角色', '场景', '道具', 'UI', '特效', '像素风'}
+SEMANTIC_JOB = {'running': False, 'done': 0, 'total': 0, 'phase': '', 'msg': '',
+                'stop': False, 't0': 0, 'found': 0}
+
+
+def semantic_pending():
+    con = connect()
+    try:
+        return con.execute("SELECT COUNT(*) FROM items WHERE media='图片' AND semantic_state=0 "
+                           "AND size<=25*1024*1024").fetchone()[0]
+    finally:
+        con.close()
+
+
+def start_semantic_scan():
+    if SEMANTIC_JOB.get('running'):
+        return False
+    if not vision_available():
+        SEMANTIC_JOB.update(running=False, phase='error', msg='视觉模型不可用：' + _VISION.get('msg', ''))
+        return False
+    SEMANTIC_JOB.update(running=True, done=0, total=0, found=0, phase='准备',
+                        msg='正在挑图片…', stop=False, t0=time.time())
+    threading.Thread(target=_semantic_worker, daemon=True).start()
+    return True
+
+
+def _semantic_worker():
+    _low_priority()
+    con = None
+    try:
+        con = connect()
+        rows = con.execute("SELECT id,path,auto_tags FROM items "
+                           "WHERE media='图片' AND semantic_state=0 AND size<=25*1024*1024 "
+                           "ORDER BY mtime DESC").fetchall()
+        total = len(rows)
+        SEMANTIC_JOB.update(total=total, msg='共 %d 张待打标' % total)
+        for i, (item_id, path, old_tags) in enumerate(rows, 1):
+            if SEMANTIC_JOB.get('stop'):
+                con.commit()
+                SEMANTIC_JOB.update(running=False, phase='stopped', msg='已停止，进度已保存')
+                return
+            if os.path.exists(path):
+                tags, err = vision_tags(path)
+                if not err:
+                    base = [x for x in (old_tags or '').split(',') if x and x not in SEMANTIC_TAGS]
+                    merged = list(base)
+                    for t in tags:
+                        if t not in merged:
+                            merged.append(t)
+                    if merged != [x for x in (old_tags or '').split(',') if x]:
+                        con.execute('UPDATE items SET auto_tags=?,semantic_state=1 WHERE id=?',
+                                    (','.join(merged)[:500], item_id))
+                        SEMANTIC_JOB['found'] = SEMANTIC_JOB.get('found', 0) + 1
+                    else:
+                        con.execute('UPDATE items SET semantic_state=1 WHERE id=?', (item_id,))
+                else:
+                    con.execute('UPDATE items SET semantic_state=2 WHERE id=?', (item_id,))
+            else:
+                con.execute('UPDATE items SET semantic_state=2 WHERE id=?', (item_id,))
+            if i % 20 == 0:
+                con.commit()
+                SEMANTIC_JOB.update(done=i, phase='打标中',
+                                    msg='已处理 %d/%d，更新 %d 张' % (i, total, SEMANTIC_JOB.get('found', 0)))
+        con.commit()
+        bump_data()
+        SEMANTIC_JOB.update(running=False, done=total, phase='ready',
+                            msg='语义标签完成，更新 %d 张' % SEMANTIC_JOB.get('found', 0))
+    except Exception as e:
+        SEMANTIC_JOB.update(running=False, phase='error', msg=str(e)[:200])
+    finally:
+        if con:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
 # ---------------- 批量整理 ----------------
+def _safe_seg(name, limit=80):
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]', '_', str(name or '')).strip(' .')
+    return (s[:limit] or '未命名')
+
+
+def _stamp():
+    return time.strftime('%Y%m%d_%H%M%S', time.localtime())
+
+
+def _touch_exported(ids):
+    """导出/联系表完成后标记交付时间；数据库忙时不影响导出结果。"""
+    try:
+        con = connect(timeout=3)
+        now = int(time.time())
+        for iid in ids:
+            con.execute('UPDATE items SET exported_at=? WHERE id=?', (now, iid))
+        con.commit()
+        con.close()
+        bump_data()
+    except Exception:
+        pass
+
+
+def _render_name(pattern, base, idx, ext, cat='', sub=''):
+    n = str(idx).zfill(max(2, len(str(idx))))
+    out = (pattern or '{name}').replace('{name}', base).replace('{n}', n)
+    out = out.replace('{date}', time.strftime('%Y%m%d', time.localtime()))
+    out = out.replace('{cat}', cat or '未分类').replace('{sub}', sub or '未分类')
+    if '{ext}' in out:
+        out = out.replace('{ext}', (ext or '').lstrip('.'))
+    elif not os.path.splitext(out)[1] and ext:
+        out += ext
+    return _safe_seg(out, 120)
+
+
+def _collection_rows(cid):
+    con = connect()
+    try:
+        return con.execute(
+            "SELECT id,name,path,ext,media,size,w,h,cat,sub,exported_at,"
+            "(SELECT group_concat(t.name,'|') FROM item_tags it JOIN tags t ON t.id=it.tag_id "
+            "WHERE it.item_id=items.id) tags "
+            "FROM items WHERE id IN (SELECT item_id FROM collection_items WHERE collection_id=?) "
+            "ORDER BY mtime DESC", (cid,)).fetchall()
+    finally:
+        con.close()
+
+
+def api_collections(self):
+    con = connect()
+    rows = con.execute(
+        "SELECT c.id,c.name,c.cover_id,c.created_at,c.updated_at,COUNT(ci.item_id) "
+        "FROM collections c LEFT JOIN collection_items ci ON ci.collection_id=c.id "
+        "GROUP BY c.id ORDER BY c.updated_at DESC,c.id DESC").fetchall()
+    out = []
+    for cid, name, cover, created, updated, n in rows:
+        covers = [r[0] for r in con.execute(
+            "SELECT item_id FROM collection_items WHERE collection_id=? "
+            "ORDER BY added_at DESC LIMIT 4", (cid,)).fetchall()]
+        if cover and cover not in covers:
+            covers.insert(0, cover)
+        out.append({'id': cid, 'name': name, 'n': n, 'covers': covers[:4],
+                    'created_at': created or 0, 'updated_at': updated or 0})
+    con.close()
+    self._json({'collections': out})
+
+
+def api_collection_create(self, name):
+    name = (name or '').strip()
+    if not 1 <= len(name) <= 40:
+        self._json({'ok': False, 'msg': '集合名需为 1–40 个字'}, 400)
+        return
+    con = connect()
+    now = int(time.time())
+    con.execute('INSERT OR IGNORE INTO collections(name,created_at,updated_at) VALUES(?,?,?)',
+                (name, now, now))
+    row = con.execute('SELECT id FROM collections WHERE name=?', (name,)).fetchone()
+    con.commit(); con.close()
+    bump_data()
+    self._json({'ok': True, 'id': row[0] if row else 0, 'name': name})
+
+
+def api_collection_delete(self, cid):
+    con = connect()
+    con.execute('DELETE FROM collection_items WHERE collection_id=?', (cid,))
+    con.execute('DELETE FROM collections WHERE id=?', (cid,))
+    con.commit(); con.close()
+    bump_data()
+    self._json({'ok': True})
+
+
+def api_collection_add(self, ids_s, name='', cid=0):
+    ids = parse_ids(ids_s, 1000)
+    if not ids:
+        self._json({'ok': False, 'msg': '先选中素材'}, 400)
+        return
+    con = connect()
+    now = int(time.time())
+    if not cid:
+        name = (name or '').strip()
+        if not name:
+            con.close(); self._json({'ok': False, 'msg': '集合名不能为空'}, 400); return
+        con.execute('INSERT OR IGNORE INTO collections(name,created_at,updated_at) VALUES(?,?,?)',
+                    (name, now, now))
+        cid = con.execute('SELECT id FROM collections WHERE name=?', (name,)).fetchone()[0]
+    n = 0
+    for iid in ids:
+        if con.execute('SELECT 1 FROM items WHERE id=?', (iid,)).fetchone():
+            con.execute('INSERT OR IGNORE INTO collection_items(collection_id,item_id,added_at) VALUES(?,?,?)',
+                        (cid, iid, now))
+            n += 1
+    cover = con.execute('SELECT item_id FROM collection_items WHERE collection_id=? ORDER BY added_at DESC LIMIT 1',
+                        (cid,)).fetchone()
+    if cover:
+        con.execute('UPDATE collections SET updated_at=?,cover_id=? WHERE id=?',
+                    (now, cover[0], cid))
+    con.commit()
+    name2 = con.execute('SELECT name FROM collections WHERE id=?', (cid,)).fetchone()[0]
+    con.close()
+    bump_data()
+    self._json({'ok': True, 'id': cid, 'name': name2, 'count': n})
+
+
+def api_collection_remove(self, ids_s, cid):
+    ids = parse_ids(ids_s, 1000)
+    if not ids:
+        self._json({'ok': False, 'msg': '没有选中素材'}, 400)
+        return
+    con = connect()
+    n = 0
+    for iid in ids:
+        n += con.execute('DELETE FROM collection_items WHERE collection_id=? AND item_id=?',
+                         (cid, iid)).rowcount
+    con.execute('UPDATE collections SET updated_at=? WHERE id=?', (int(time.time()), cid))
+    con.commit(); con.close()
+    bump_data()
+    self._json({'ok': True, 'removed': n})
+
+
+def api_collection_export(self, cid, dest='', pattern='{n}_{name}', keep_tree=0, flatten=0):
+    rows = _collection_rows(cid)
+    if not rows:
+        self._json({'ok': False, 'msg': '集合里还没有素材'}, 400)
+        return
+    con = connect()
+    cname = con.execute('SELECT name FROM collections WHERE id=?', (cid,)).fetchone()
+    con.close()
+    cname = cname[0] if cname else ('集合%d' % cid)
+    root = (dest or '').strip().strip('"')
+    if not root:
+        root = os.path.join(EXPORT_DIR, _safe_seg(cname) + '_' + _stamp())
+    elif not os.path.isabs(root):
+        root = os.path.join(BASE, root)
+    os.makedirs(root, exist_ok=True)
+    pattern = (pattern or '{n}_{name}').strip()
+    keep_tree = bool(keep_tree) and not flatten
+    done, failed, before, after = [], [], 0, 0
+    manifest = [['序号', '文件名', '原路径', '尺寸', '大小', '媒体', '分类', '标签']]
+    for idx, r in enumerate(rows, 1):
+        iid, name, path, ext, media, size, w, h, cat, sub, exported_at, tags = r
+        if not path or not os.path.exists(path):
+            failed.append({'id': iid, 'name': name, 'msg': '文件已不在原位'})
+            continue
+        folder = root
+        if keep_tree:
+            folder = os.path.join(root, _safe_seg(cat or '未分类'), _safe_seg(sub or '未分类'))
+            os.makedirs(folder, exist_ok=True)
+        base = os.path.splitext(name)[0]
+        newname = _render_name(pattern, base, idx, ext or os.path.splitext(name)[1], cat, sub)
+        target = _unique_target(folder, newname)
+        try:
+            shutil.copy2(path, target)
+            st = os.stat(target)
+            before += size or 0
+            after += st.st_size
+            done.append({'id': iid, 'name': os.path.basename(target), 'path': target})
+            manifest.append([str(idx), os.path.basename(target), path,
+                             ('%sx%s' % (w, h)) if w and h else '', size or 0,
+                             media or '', cat or '', (tags or '').replace('|', ' ')]
+                            )
+        except Exception as e:
+            failed.append({'id': iid, 'name': name, 'msg': '复制失败：' + str(e)[:80]})
+    man = os.path.join(root, 'manifest.csv')
+    try:
+        with open(man, 'w', encoding='utf-8-sig', newline='') as f:
+            import csv
+            csv.writer(f).writerows(manifest)
+    except Exception:
+        man = ''
+    if done:
+        _touch_exported([x['id'] for x in done])
+    self._json({'ok': bool(done), 'path': root, 'manifest': man, 'count': len(done),
+                'failed': failed, 'bytes': after, 'saved': max(0, before - after)})
+
+
+def _thumb_for_contact(item_id, path, mtime, media, ext):
+    try:
+        return thumb_for(item_id, path, mtime, media, ext)
+    except Exception:
+        return None
+
+
+def api_contact_sheet(self, ids_s, cols=6, thumb=240, dest='', pdf=1):
+    ids = parse_ids(ids_s, 300)
+    if not ids:
+        self._json({'ok': False, 'msg': '先选中素材'}, 400)
+        return
+    try:
+        cols = max(2, min(10, int(cols)))
+        thumb = max(120, min(420, int(thumb)))
+    except ValueError:
+        cols, thumb = 6, 240
+    con = connect()
+    rows = con.execute(
+        "SELECT id,name,path,mtime,media,ext,w,h FROM items WHERE id IN (%s) ORDER BY mtime DESC"
+        % ','.join(str(i) for i in ids)).fetchall()
+    con.close()
+    if not rows:
+        self._json({'ok': False, 'msg': '没有可用素材'}, 400)
+        return
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    label_h = 42
+    cell_w, cell_h = thumb + 14, thumb + label_h + 14
+    margin = 20
+    rows_n = math.ceil(len(rows) / cols)
+    W = cols * cell_w + margin * 2
+    H = rows_n * cell_h + margin * 2
+    canvas = Image.new('RGB', (W, H), '#0d1017')
+    draw = ImageDraw.Draw(canvas)
+    font = None
+    for fp in ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/msyhbd.ttc', 'C:/Windows/Fonts/simhei.ttf'):
+        try:
+            font = ImageFont.truetype(fp, 14)
+            break
+        except Exception:
+            continue
+    if font is None:
+        font = ImageFont.load_default()
+    for i, (iid, name, path, mtime, media, ext, w, h) in enumerate(rows):
+        x = margin + (i % cols) * cell_w
+        y = margin + (i // cols) * cell_h
+        draw.rounded_rectangle([x, y, x + cell_w - 4, y + cell_h - 4], radius=10, fill='#151a24', outline='#283043')
+        tp = _thumb_for_contact(iid, path, mtime, media, ext)
+        try:
+            if tp and os.path.exists(tp):
+                im = Image.open(tp).convert('RGBA')
+            else:
+                im = Image.open(path).convert('RGBA')
+            im = ImageOps.contain(im, (thumb, thumb))
+            bg = Image.new('RGBA', (thumb, thumb), (10, 13, 19, 255))
+            bg.alpha_composite(im, ((thumb - im.width) // 2, (thumb - im.height) // 2))
+            canvas.paste(bg.convert('RGB'), (x + 7, y + 7))
+        except Exception:
+            draw.rectangle([x + 7, y + 7, x + 7 + thumb, y + 7 + thumb], fill='#202737')
+            draw.text((x + 14, y + thumb // 2), '预览失败', fill='#6f7a90', font=font)
+        nm = name if len(name) <= 22 else name[:21] + '…'
+        draw.text((x + 8, y + thumb + 12), nm, fill='#e6ebf5', font=font)
+        meta = ('%sx%s · %s' % (w or '?', h or '?', media or ''))
+        draw.text((x + 8, y + thumb + 28), meta[:24], fill='#8b93a8', font=font)
+    root = (dest or '').strip().strip('"') or os.path.join(EXPORT_DIR, '联系表_' + _stamp())
+    if not os.path.isabs(root):
+        root = os.path.join(BASE, root)
+    os.makedirs(root, exist_ok=True)
+    png = _unique_target(root, 'contact_sheet.png')
+    canvas.save(png, 'PNG')
+    pdfp = ''
+    if pdf:
+        try:
+            pdfp = _unique_target(root, 'contact_sheet.pdf')
+            canvas.save(pdfp, 'PDF', resolution=150.0)
+        except Exception:
+            pdfp = ''
+    _touch_exported([r[0] for r in rows])
+    self._json({'ok': True, 'png': png, 'pdf': pdfp, 'count': len(rows), 'cols': cols, 'thumb': thumb})
+
+
+def _rename_plan(ids, pattern, start, dest='', mode='rename', keep_tree=0):
+    con = connect()
+    plan = []
+    for idx, item_id in enumerate(ids, start):
+        r = con.execute('SELECT path,name,ext,cat,sub FROM items WHERE id=?', (item_id,)).fetchone()
+        if not r:
+            plan.append({'id': item_id, 'ok': False, 'msg': '索引里没有这条记录'})
+            continue
+        path, name, ext, cat, sub = r
+        if not os.path.exists(path):
+            plan.append({'id': item_id, 'ok': False, 'msg': '文件已不在原位'})
+            continue
+        newname = _render_name(pattern, os.path.splitext(name)[0], idx, ext, cat, sub)
+        if mode == 'archive':
+            folder = (dest or '').strip().strip('"')
+            if not os.path.isabs(folder):
+                folder = os.path.join(BASE, folder) if folder else EXPORT_DIR
+            if keep_tree:
+                folder = os.path.join(folder, _safe_seg(cat or '未分类'), _safe_seg(sub or '未分类'))
+        else:
+            folder = os.path.dirname(path)
+        target = os.path.join(folder, newname)
+        plan.append({'id': item_id, 'ok': True, 'old': name, 'old_path': path,
+                     'name': newname, 'target': target,
+                     'conflict': os.path.exists(target) and os.path.normcase(target) != os.path.normcase(path)})
+    con.close()
+    return plan
+
+
+def api_batchrename_plan(self, ids_s, pattern, start=1, dest='', mode='rename', keep_tree=0):
+    ids = parse_ids(ids_s, 300)
+    try:
+        start = max(1, int(start))
+    except ValueError:
+        start = 1
+    plan = _rename_plan(ids, pattern, start, dest, mode, keep_tree)
+    self._json({'ok': True, 'items': plan, 'conflicts': sum(1 for x in plan if x.get('conflict')),
+                'invalid': sum(1 for x in plan if not x.get('ok'))})
+
+
 def api_batch_rename(self, ids_s, pattern, start=1):
     ids = parse_ids(ids_s, 300)
     pattern = (pattern or '').strip()
@@ -2631,19 +3172,15 @@ def api_batch_rename(self, ids_s, pattern, start=1):
     except ValueError:
         start = 1
     con = connect()
+    batch = _stamp() + '_' + uuid.uuid4().hex[:6]
     done, failed = [], []
     for idx, item_id in enumerate(ids, start):
-        row = con.execute('SELECT path,name,ext FROM items WHERE id=?', (item_id,)).fetchone()
+        row = con.execute('SELECT path,name,ext,cat,sub FROM items WHERE id=?', (item_id,)).fetchone()
         if not row or not os.path.exists(row[0]):
             failed.append({'id': item_id, 'msg': '文件已不在原位'})
             continue
-        path, old, ext = row
-        base = os.path.splitext(old)[0]
-        new = pattern.replace('{name}', base).replace('{n}', str(idx).zfill(max(2, len(str(start + len(ids) - 1)))))
-        new = new.replace('{date}', time.strftime('%Y%m%d', time.localtime()))
-        if '{ext}' not in pattern and not os.path.splitext(new)[1]:
-            new += ext or ''
-        new = re.sub(r'[\\/:*?"<>|]', '_', new).strip() or ('素材' + ext)
+        path, old, ext, cat, sub = row
+        new = _render_name(pattern, os.path.splitext(old)[0], idx, ext, cat, sub)
         folder = os.path.dirname(path)
         target = _unique_target(folder, new)
         try:
@@ -2657,19 +3194,189 @@ def api_batch_rename(self, ids_s, pattern, start=1):
         new_media = media_of(n_ext)
         if new_media != old_media:
             con.execute('UPDATE items SET path=?,name=?,ext=?,media=?,size=?,mtime=?,cat=?,sub=?,'
-                        'w=NULL,h=NULL,alpha=0,dur=0,phash=\'\',hash_mtime=0,meta_state=0 WHERE id=?',
+                        'w=NULL,h=NULL,alpha=0,colors=\'\',dur=0,phash=\'\',hash_mtime=0,meta_state=0 WHERE id=?',
                         (target, os.path.basename(target), n_ext, new_media, st.st_size, int(st.st_mtime),
                          guess_cat(target, new_media), sub_of(target, new_media), item_id))
         else:
             con.execute('UPDATE items SET path=?,name=?,ext=?,size=?,mtime=?,cat=?,sub=? WHERE id=?',
                         (target, os.path.basename(target), n_ext, st.st_size, int(st.st_mtime),
                          guess_cat(target, new_media), sub_of(target, new_media), item_id))
+        con.execute('INSERT INTO rename_log(batch,item_id,old_path,new_path,mode,ts) VALUES(?,?,?,?,?,?)',
+                    (batch, item_id, path, target, 'rename', int(time.time())))
         done.append({'id': item_id, 'name': os.path.basename(target)})
     con.commit(); con.close()
     if done:
         bump_data()
         start_meta_index()
-    self._json({'ok': True, 'renamed': len(done), 'failed': failed, 'names': [d['name'] for d in done]})
+    self._json({'ok': True, 'renamed': len(done), 'failed': failed, 'batch': batch,
+                'names': [d['name'] for d in done]})
+
+
+def api_batch_archive(self, ids_s, dest, pattern='{n}_{name}', keep_tree=0):
+    ids = parse_ids(ids_s, 300)
+    dest = (dest or '').strip().strip('"')
+    if not ids or not dest:
+        self._json({'ok': False, 'msg': '请选中素材并填写归档目录'}, 400)
+        return
+    if not os.path.isabs(dest):
+        dest = os.path.join(BASE, dest)
+    plan = _rename_plan(ids, pattern, 1, dest, 'archive', keep_tree)
+    readcon = connect()
+    batch = _stamp() + '_' + uuid.uuid4().hex[:6]
+    done, failed, logs = [], [], []
+    manifest = [['序号', '文件名', '原路径', '尺寸', '大小', '媒体', '分类', '标签']]
+    for idx, p in enumerate(plan, 1):
+        if not p.get('ok'):
+            failed.append(p); continue
+        src, target = p['old_path'], p['target']
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        try:
+            shutil.copy2(src, target)
+        except Exception as e:
+            failed.append({'id': p['id'], 'name': p['old'], 'msg': '复制失败：' + str(e)[:80]})
+            continue
+        st = os.stat(target)
+        r = readcon.execute('SELECT media,size,w,h,cat,sub,'
+                        '(SELECT group_concat(t.name,\'|\') FROM item_tags it JOIN tags t ON t.id=it.tag_id '
+                        'WHERE it.item_id=items.id) FROM items WHERE id=?', (p['id'],)).fetchone()
+        media, size, w, h, cat, sub, tags = r if r else ('', 0, 0, 0, '', '', '')
+        logs.append((batch, p['id'], src, target, 'copy', int(time.time())))
+        done.append({'id': p['id'], 'name': os.path.basename(target), 'path': target})
+        manifest.append([str(idx), os.path.basename(target), src,
+                         ('%sx%s' % (w, h)) if w and h else '', size or 0, media or '',
+                         cat or '', (tags or '').replace('|', ' ')])
+    readcon.close()
+    if logs:
+        con = connect()
+        con.executemany('INSERT INTO rename_log(batch,item_id,old_path,new_path,mode,ts) VALUES(?,?,?,?,?,?)', logs)
+        con.commit(); con.close()
+    if done:
+        _touch_exported([x['id'] for x in done])
+    root = dest
+    man = os.path.join(root, 'manifest.csv')
+    try:
+        with open(man, 'w', encoding='utf-8-sig', newline='') as f:
+            import csv
+            csv.writer(f).writerows(manifest)
+    except Exception:
+        man = ''
+    self._json({'ok': bool(done), 'path': root, 'manifest': man, 'count': len(done),
+                'failed': failed, 'batch': batch})
+
+
+def api_batch_undo(self):
+    con = connect()
+    row = con.execute('SELECT batch FROM rename_log ORDER BY id DESC LIMIT 1').fetchone()
+    if not row:
+        con.close(); self._json({'ok': False, 'msg': '没有可撤销的批量操作'}, 404); return
+    batch = row[0]
+    rows = con.execute('SELECT id,item_id,old_path,new_path,mode FROM rename_log WHERE batch=? ORDER BY id DESC',
+                       (batch,)).fetchall()
+    restored = 0
+    failed = []
+    for _lid, iid, old, new, mode in rows:
+        try:
+            if mode == 'rename':
+                if os.path.exists(new) and not os.path.exists(old):
+                    os.rename(new, old)
+                    con.execute('UPDATE items SET path=?,name=? WHERE id=?',
+                                (old, os.path.basename(old), iid))
+                    restored += 1
+            elif mode == 'copy':
+                if os.path.exists(new):
+                    os.remove(new)
+                    con.execute('UPDATE items SET exported_at=0 WHERE id=?', (iid,))
+                    restored += 1
+        except Exception as e:
+            failed.append({'id': iid, 'msg': str(e)[:80]})
+    con.execute('DELETE FROM rename_log WHERE batch=?', (batch,))
+    con.commit(); con.close()
+    bump_data()
+    self._json({'ok': bool(restored), 'restored': restored, 'failed': failed, 'batch': batch})
+
+
+def api_meta_export(self):
+    con = connect()
+    rows = con.execute(
+        "SELECT i.id,i.sha,i.path,i.name,i.size,i.exported_at,"
+        "(SELECT group_concat(t.name,'|') FROM item_tags it JOIN tags t ON t.id=it.tag_id "
+        "WHERE it.item_id=i.id) tags,"
+        "(SELECT 1 FROM fav f WHERE f.item_id=i.id) fav,"
+        "(SELECT group_concat(c.name,'|') FROM collection_items ci JOIN collections c ON c.id=ci.collection_id "
+        "WHERE ci.item_id=i.id) cols "
+        "FROM items i WHERE i.exported_at>0 OR EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id) "
+        "OR EXISTS(SELECT 1 FROM fav f WHERE f.item_id=i.id) "
+        "OR EXISTS(SELECT 1 FROM collection_items ci WHERE ci.item_id=i.id)").fetchall()
+    items = []
+    for iid, sha, path, name, size, exported, tags, fav, cols in rows:
+        items.append({'sha': sha or '', 'path': path or '', 'name': name or '', 'size': size or 0,
+                      'tags': [x for x in (tags or '').split('|') if x],
+                      'fav': bool(fav), 'collections': [x for x in (cols or '').split('|') if x],
+                      'exported_at': exported or 0})
+    con.close()
+    out = {'format': 'assetdock-meta-v1', 'exported_at': int(time.time()), 'items': items}
+    fn = os.path.join(EXPORT_DIR, '素材坞元数据_' + _stamp() + '.json')
+    with open(fn, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False)
+    self._json({'ok': True, 'path': fn, 'items': len(items)})
+
+
+def api_meta_merge(self):
+    d = self._json_body or {}
+    items = d.get('items') or []
+    if not isinstance(items, list):
+        self._json({'ok': False, 'msg': '不是有效的元数据文件'}, 400)
+        return
+    con = connect()
+    now = int(time.time())
+    added_tags = added_fav = added_cols = 0
+    for it in items[:50000]:
+        if not isinstance(it, dict):
+            continue
+        iid = None
+        sha = (it.get('sha') or '').strip()
+        path = (it.get('path') or '').strip()
+        if sha:
+            r = con.execute('SELECT id FROM items WHERE sha=? LIMIT 1', (sha,)).fetchone()
+            if r:
+                iid = r[0]
+        if not iid and path:
+            r = con.execute('SELECT id FROM items WHERE path=? LIMIT 1', (path,)).fetchone()
+            if r:
+                iid = r[0]
+        if not iid:
+            continue
+        for tag in (it.get('tags') or []):
+            tag = str(tag).strip()[:24]
+            if not tag:
+                continue
+            con.execute('INSERT OR IGNORE INTO tags(name) VALUES(?)', (tag,))
+            tid = con.execute('SELECT id FROM tags WHERE name=?', (tag,)).fetchone()[0]
+            if con.execute('INSERT OR IGNORE INTO item_tags(item_id,tag_id) VALUES(?,?)',
+                           (iid, tid)).rowcount:
+                added_tags += 1
+        if it.get('fav'):
+            if con.execute('INSERT OR IGNORE INTO fav(item_id,created_at) VALUES(?,?)',
+                           (iid, now)).rowcount:
+                added_fav += 1
+        for cname in (it.get('collections') or []):
+            cname = str(cname).strip()[:40]
+            if not cname:
+                continue
+            con.execute('INSERT OR IGNORE INTO collections(name,created_at,updated_at) VALUES(?,?,?)',
+                        (cname, now, now))
+            cid = con.execute('SELECT id FROM collections WHERE name=?', (cname,)).fetchone()[0]
+            if con.execute('INSERT OR IGNORE INTO collection_items(collection_id,item_id,added_at) VALUES(?,?,?)',
+                           (cid, iid, now)).rowcount:
+                added_cols += 1
+        exported = int(it.get('exported_at') or 0)
+        if exported:
+            con.execute('UPDATE items SET exported_at=MAX(COALESCE(exported_at,0),?) WHERE id=?',
+                        (exported, iid))
+    con.commit(); con.close()
+    bump_data()
+    self._json({'ok': True, 'tags': added_tags, 'fav': added_fav,
+                'collections': added_cols, 'items': len(items)})
 
 
 def api_batch_move(self, ids_s, dest, mkdir=0):
@@ -4576,6 +5283,70 @@ class Handler(BaseHTTPRequestHandler):
             self.api_albums()
             return
 
+        if p == '/api/collections':
+            api_collections(self)
+            return
+        if p == '/api/collection/create':
+            api_collection_create(self, (q.get('name') or [''])[0])
+            return
+        if p == '/api/collection/add':
+            try:
+                cid = int((q.get('cid') or ['0'])[0])
+            except ValueError:
+                cid = 0
+            api_collection_add(self, (q.get('ids') or [''])[0], (q.get('name') or [''])[0], cid)
+            return
+        if p == '/api/collection/remove':
+            try:
+                cid = int((q.get('cid') or ['0'])[0])
+            except ValueError:
+                cid = 0
+            api_collection_remove(self, (q.get('ids') or [''])[0], cid)
+            return
+        if p == '/api/collection/delete':
+            try:
+                cid = int((q.get('cid') or ['0'])[0])
+            except ValueError:
+                cid = 0
+            api_collection_delete(self, cid)
+            return
+        if p == '/api/collection/export':
+            try:
+                cid = int((q.get('cid') or ['0'])[0])
+            except ValueError:
+                cid = 0
+            api_collection_export(self, cid, (q.get('dest') or [''])[0],
+                                  (q.get('pattern') or ['{n}_{name}'])[0],
+                                  (q.get('keep_tree') or ['0'])[0] == '1',
+                                  (q.get('flatten') or ['0'])[0] == '1')
+            return
+
+        if p == '/api/contactsheet':
+            api_contact_sheet(self, (q.get('ids') or [''])[0],
+                              (q.get('cols') or ['6'])[0], (q.get('thumb') or ['240'])[0],
+                              (q.get('dest') or [''])[0], (q.get('pdf') or ['1'])[0] == '1')
+            return
+
+        if p == '/api/meta/export':
+            api_meta_export(self)
+            return
+        if p == '/api/meta/merge':
+            api_meta_merge(self)
+            return
+
+        if p == '/api/semantic/start':
+            ok = start_semantic_scan()
+            self._json({'ok': ok, 'job': SEMANTIC_JOB, 'pending': semantic_pending()})
+            return
+        if p == '/api/semantic/status':
+            self._json({'ok': True, 'job': SEMANTIC_JOB, 'pending': semantic_pending(),
+                        'vision': vision_available(), 'vision_msg': _VISION.get('msg', '')})
+            return
+        if p == '/api/semantic/stop':
+            SEMANTIC_JOB['stop'] = True
+            self._json({'ok': True})
+            return
+
         m = re.match(r'^/thumb/(\d+)$', p)
         if m:
             self.serve_thumb(int(m.group(1)))
@@ -4718,9 +5489,20 @@ class Handler(BaseHTTPRequestHandler):
                         'pending_images': pending_img, 'vision': vision_available(),
                         'vision_msg': _VISION.get('msg', ''), 'ocr': ocr_available()}); return
 
+        if p == '/api/batchrename/plan':
+            api_batchrename_plan(self, (q.get('ids') or [''])[0], (q.get('pattern') or [''])[0],
+                                 (q.get('start') or ['1'])[0], (q.get('dest') or [''])[0],
+                                 (q.get('mode') or ['rename'])[0], (q.get('keep_tree') or ['0'])[0] == '1')
+            return
         if p == '/api/batchrename':
             api_batch_rename(self, (q.get('ids') or [''])[0], (q.get('pattern') or [''])[0],
                              (q.get('start') or ['1'])[0]); return
+        if p == '/api/batcharchive':
+            api_batch_archive(self, (q.get('ids') or [''])[0], (q.get('dest') or [''])[0],
+                              (q.get('pattern') or ['{n}_{name}'])[0],
+                              (q.get('keep_tree') or ['0'])[0] == '1'); return
+        if p == '/api/batchundo':
+            api_batch_undo(self); return
         if p == '/api/batchmove':
             api_batch_move(self, (q.get('ids') or [''])[0], (q.get('dest') or [''])[0],
                            (q.get('mkdir') or ['0'])[0] == '1'); return
@@ -4915,7 +5697,8 @@ class Handler(BaseHTTPRequestHandler):
              'sub': gv('sub', ''), 'q': gv('q', '').strip(), 'ext': gv('ext', ''), 'recent': gv('recent', ''),
              'disk': gv('disk', ''), 'tag': gv('tag', ''), 'fav': gv('fav', ''),
              'orient': gv('orient', ''), 'minw': gv('minw', ''), 'minh': gv('minh', ''),
-             'alpha': gv('alpha', ''), 'durmin': gv('durmin', ''), 'durmax': gv('durmax', '')}
+             'alpha': gv('alpha', ''), 'durmin': gv('durmin', ''), 'durmax': gv('durmax', ''),
+             'color': gv('color', ''), 'collection': gv('collection', ''), 'unuseddays': gv('unuseddays', '')}
         key = ('facets',) + tuple(sorted((k, str(v)) for k, v in p.items())) + (_DATA_VER,)
         cached = _STATS_CACHE.get(key)
         if cached is not None:
@@ -4948,6 +5731,13 @@ class Handler(BaseHTTPRequestHandler):
                      'JOIN item_tags it ON it.tag_id=t.id '
                      'JOIN items ON items.id=it.item_id',
                      {'tag': ''}, 'GROUP BY t.name').fetchall()
+        color_rows = query('SELECT colors, COUNT(*) FROM items WHERE colors<>"" AND colors<>"-"',
+                           {'color': ''}, 'GROUP BY colors').fetchall()
+        color_counts = {}
+        for cs, c in color_rows:
+            for hx in (cs or '').split(','):
+                if re.match(r'^#[0-9A-F]{6}$', hx):
+                    color_counts[hx] = color_counts.get(hx, 0) + c
         con.close()
         data = {'total': total, 'media': media,
                 'cats': sorted([{'k': k, 'n': n} for k, n in cats if k], key=lambda x: -x['n']),
@@ -4955,6 +5745,8 @@ class Handler(BaseHTTPRequestHandler):
                 'disks': [{'k': k, 'n': n} for k, n in disks if k and k[0].isalpha() and k[1] == ':'],
                 'subs': sorted([{'cat': c, 'k': s, 'n': n} for c, s, n in subs if s], key=lambda x: -x['n'])[:80],
                 'tags': sorted([{'name': k, 'n': n} for k, n in tags], key=lambda x: (-x['n'], x['name']))[:80],
+                'colors': sorted([{'hex': k, 'n': n} for k, n in color_counts.items()],
+                                 key=lambda x: (-x['n'], x['hex']))[:24],
                 'fav': favs, 'trash': _trash_count(), 'meta': META_JOB}
         _STATS_CACHE[key] = data
         self._json(data)
@@ -4967,7 +5759,8 @@ class Handler(BaseHTTPRequestHandler):
              'sub': gv('sub', ''), 'q': gv('q', '').strip(), 'ext': gv('ext', ''), 'recent': gv('recent', ''),
              'disk': gv('disk', ''), 'tag': gv('tag', ''), 'fav': gv('fav', ''),
              'orient': gv('orient', ''), 'minw': gv('minw', ''), 'minh': gv('minh', ''),
-             'alpha': gv('alpha', ''), 'durmin': gv('durmin', ''), 'durmax': gv('durmax', '')}
+             'alpha': gv('alpha', ''), 'durmin': gv('durmin', ''), 'durmax': gv('durmax', ''),
+             'color': gv('color', ''), 'collection': gv('collection', ''), 'unuseddays': gv('unuseddays', '')}
         sort = gv('sort', 'time')
         try:
             offset = max(0, int(gv('offset', '0')))
@@ -4986,15 +5779,17 @@ class Handler(BaseHTTPRequestHandler):
             'SELECT id,name,ext,media,size,mtime,loc,cat,w,h,path,sub,'
             '(SELECT 1 FROM fav f WHERE f.item_id=items.id) fav,'
             '(SELECT group_concat(t.name,\'|\') FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=items.id) tags,'
-            'auto_tags,substr(content,1,120) snip'
+            'auto_tags,colors,exported_at,substr(content,1,120) snip'
             ' FROM items ' + wsql +
             ' ORDER BY ' + order + ' LIMIT ? OFFSET ?', args + [limit, offset]).fetchall()
         con.close()
         items = [{'id': r[0], 'name': r[1], 'ext': r[2], 'media': r[3], 'size': r[4],
                   'mtime': r[5], 'loc': r[6], 'cat': r[7], 'w': r[8], 'h': r[9], 'path': r[10],
                   'sub': r[11] or '', 'fav': bool(r[12]), 'tags': (r[13] or '').split('|') if r[13] else [],
-                  'auto_tags': (r[14] or '').split(',') if r[14] else [], 'snip': r[15] or '',
-                  'why': _match_why(p['q'], r[1], r[10], r[15], r[14] or '')}
+                  'auto_tags': (r[14] or '').split(',') if r[14] else [],
+                  'colors': (r[15] or '').split(',') if (r[15] and r[15] != '-') else [],
+                  'exported_at': r[16] or 0, 'snip': r[17] or '',
+                  'why': _match_why(p['q'], r[1], r[10], r[17], r[14] or '')}
                  for r in rows]
         self._json({'total': total, 'items': items, 'offset': offset})
 
@@ -5003,7 +5798,7 @@ class Handler(BaseHTTPRequestHandler):
         r = con.execute('SELECT id,name,ext,media,size,mtime,loc,cat,w,h,path,sub,'
                         '(SELECT 1 FROM fav f WHERE f.item_id=items.id),'
                         '(SELECT group_concat(t.name,\'|\') FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=items.id),'
-                        'auto_tags,substr(content,1,120)'
+                        'auto_tags,colors,exported_at,substr(content,1,120)'
                         ' FROM items WHERE id=?', (item_id,)).fetchone()
         con.close()
         if not r:
@@ -5012,7 +5807,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({'id': r[0], 'name': r[1], 'ext': r[2], 'media': r[3], 'size': r[4], 'mtime': r[5],
                     'loc': r[6], 'cat': r[7], 'w': r[8], 'h': r[9], 'path': r[10], 'sub': r[11] or '',
                     'fav': bool(r[12]), 'tags': (r[13] or '').split('|') if r[13] else [],
-                    'auto_tags': (r[14] or '').split(',') if r[14] else [], 'snip': r[15] or ''})
+                    'auto_tags': (r[14] or '').split(',') if r[14] else [],
+                    'colors': (r[15] or '').split(',') if (r[15] and r[15] != '-') else [],
+                    'exported_at': r[16] or 0, 'snip': r[17] or ''})
 
     def api_albums(self):
         key = ('albums', _DATA_VER)
@@ -5861,7 +6658,7 @@ def gui(open_path=''):
             ico = icon_file()
             img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
             menu = pystray.Menu(
-                pystray.MenuItem('打开素材坞 2.0.2', show_window, default=True),
+                pystray.MenuItem('打开素材坞 2.1.0', show_window, default=True),
                 pystray.MenuItem('立即补扫', rescan_now),
                 pystray.MenuItem('退出', quit_app),
             )

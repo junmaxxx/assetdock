@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_NAME = '素材坞 2.1.0'
+APP_NAME = '素材坞 2.2.0'
 GUI_CTX = {'win': None, 'url': ''}
 
 try:
@@ -62,6 +62,7 @@ DB = os.path.join(IDX, 'library.db')
 THUMB_DIR = os.path.join(IDX, '缩略图')
 PREVIEW_DIR = os.path.join(IDX, '预览缓存')
 PLAY_DIR = os.path.join(IDX, '播放缓存')
+DOCVIEW_DIR = os.path.join(IDX, '文档预览')
 TRASH_DIR = os.path.join(IDX, '待删除')
 EXPORT_DIR = os.path.join(BASE, '_导出')
 TOOLS = os.path.join(BASE, '_工具')
@@ -79,7 +80,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.1.0')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.2.0')
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -359,7 +360,7 @@ def load_list(name, default):
 
 
 def ensure_dirs():
-    for d in (IDX, THUMB_DIR, DISCOVER_DIR, DISCOVER_QUAR, DISCOVER_THUMB, EXPORT_DIR):
+    for d in (IDX, THUMB_DIR, DISCOVER_DIR, DISCOVER_QUAR, DISCOVER_THUMB, EXPORT_DIR, DOCVIEW_DIR):
         os.makedirs(d, exist_ok=True)
     _clean_discover_quarantine()
 
@@ -842,6 +843,150 @@ def doc_cover(item_id, path, mtime, ext, out):
     except Exception:
         pass
     return _doc_placeholder(out, ext, os.path.splitext(os.path.basename(path))[0])
+
+
+# ---------------- 文档翻页预览（v2.2：PDF / PPT 在窗口里直接看） ----------------
+_DOC_JOBS = {}
+_DOC_JOB_LOCK = threading.Lock()
+_DOC_PAGES = {}
+_DOC_BAD = set()      # 转出来是空壳的缓存 PDF，别再反复重转
+_DOC_EXT = ('.pdf', '.ppt', '.pptx')
+
+
+class DocPending(Exception):
+    """PPT 还在转 PDF，先让前端等一会儿。"""
+
+
+def doc_item_row(item_id):
+    con = connect()
+    r = con.execute('SELECT name,ext,size,mtime,path FROM items WHERE id=?', (item_id,)).fetchone()
+    con.close()
+    return r
+
+
+def _doc_key(path, mtime):
+    return hashlib.md5((os.path.abspath(path) + '|' + str(int(mtime or 0))).encode('utf-8')).hexdigest()[:18]
+
+
+def _doc_pdf_cache(path, mtime):
+    return os.path.join(DOCVIEW_DIR, _doc_key(path, mtime) + '.pdf')
+
+
+def _doc_convert_thread(item_id, path, out):
+    try:
+        _ppt_to_pdf(path, out)
+        # 有的文件 WPS 会导出一个打不开的空壳 PDF，必须验一下页数再报成功
+        try:
+            n = _pdf_pages_cached(out)
+        except Exception:
+            n = 0
+        if n <= 0:
+            with _DOC_JOB_LOCK:
+                _DOC_BAD.add(out)
+            raise RuntimeError('PPT 转出来的 PDF 打不开，可能是文件本身损坏')
+        state, msg = 'ready', ''
+    except Exception as e:
+        state, msg = 'error', str(e)[:200]
+        try:
+            if os.path.exists(out) and os.path.getsize(out) < 4096:
+                os.remove(out)
+        except Exception:
+            pass
+    with _DOC_JOB_LOCK:
+        _DOC_JOBS[item_id] = {'state': state, 'msg': msg, 'at': time.time()}
+
+
+def _doc_pdf_for(item_id, row):
+    """PDF 直接用原文件；PPT/PPTX 先转一份缓存 PDF（要本机 WPS 或 PowerPoint）。"""
+    path, ext, mtime = row[4], (row[1] or '').lower(), row[3]
+    if ext == '.pdf':
+        return path
+    out = _doc_pdf_cache(path, mtime)
+    if out in _DOC_BAD:
+        raise RuntimeError('PPT 转出来的 PDF 打不开，可能是文件本身损坏')
+    if os.path.exists(out) and os.path.getsize(out) > 0:
+        try:
+            if _pdf_pages_cached(out) > 0:
+                return out
+        except Exception:
+            pass
+        with _DOC_JOB_LOCK:
+            _DOC_BAD.add(out)
+        raise RuntimeError('PPT 转出来的 PDF 打不开，可能是文件本身损坏')
+    with _DOC_JOB_LOCK:
+        job = _DOC_JOBS.get(item_id)
+        if job and job.get('state') == 'error' and time.time() - job.get('at', 0) < 60:
+            raise RuntimeError(job.get('msg') or 'PPT 转 PDF 失败')
+        if not job or job.get('state') == 'ready':
+            # 还没开始，或者是缓存被清理了要重转
+            _DOC_JOBS[item_id] = {'state': 'converting', 'msg': '', 'at': time.time()}
+            threading.Thread(target=_doc_convert_thread, args=(item_id, path, out), daemon=True).start()
+            raise DocPending()
+        raise DocPending()
+
+
+def _pdf_page_count(pdf_path):
+    import pypdfium2 as pdfium
+    with _PDF_LOCK:
+        pdf = pdfium.PdfDocument(pdf_path)
+        try:
+            return len(pdf)
+        finally:
+            try:
+                pdf.close()
+            except Exception:
+                pass
+
+
+def _pdf_pages_cached(pdf_path):
+    """页数按 路径+修改时间+大小 缓存，别每次点开都重新解析一遍。"""
+    try:
+        st = os.stat(pdf_path)
+        key = (pdf_path, int(st.st_mtime), st.st_size)
+    except OSError:
+        key = (pdf_path, 0, 0)
+    n = _DOC_PAGES.get(key)
+    if n is None:
+        n = _pdf_page_count(pdf_path)
+        _DOC_PAGES[key] = n
+    return n
+
+
+def _pdf_page_image(pdf_path, page_no, width):
+    """把第 page_no 页渲染成 webp 缓存；按 文件+页号+宽度 去重。"""
+    import pypdfium2 as pdfium
+    from PIL import Image
+    width = max(360, min(2600, int(width or 1400)))
+    key = hashlib.md5(('%s|%d|%d' % (os.path.abspath(pdf_path), page_no, width)).encode('utf-8')).hexdigest()
+    out = os.path.join(DOCVIEW_DIR, '页', key + '.webp')
+    if os.path.exists(out) and os.path.getsize(out) > 0:
+        return out
+    with _PDF_LOCK:
+        pdf = pdfium.PdfDocument(pdf_path)
+        try:
+            n = len(pdf)
+            if page_no < 1 or page_no > n:
+                raise RuntimeError('页码超出范围（共 %d 页）' % n)
+            page = pdf[page_no - 1]
+            try:
+                w, _h = page.get_size()
+                scale = max(0.3, min(4.0, width / max(1.0, float(w))))
+                im = page.render(scale=scale).to_pil()
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    pass
+        finally:
+            try:
+                pdf.close()
+            except Exception:
+                pass
+    if im.mode not in ('RGB', 'RGBA'):
+        im = im.convert('RGB')
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    im.save(out, 'WEBP', quality=88, method=4)
+    return out
 
 
 def thumb_for(item_id, path, mtime, media='图片', ext=''):
@@ -3520,14 +3665,9 @@ def _index_output(path, media):
         return False
 
 
-def _ppt_to_pdf_direct(src, out):
-    """真正调用本机 WPS / PowerPoint 的 COM 接口；只在独立子进程里跑，避免干扰主程序。"""
-    try:
-        import comtypes
-        import comtypes.client
-    except Exception:
-        raise RuntimeError('缺少 comtypes 组件，无法调用本机 PowerPoint/WPS')
-    comtypes.CoInitialize()
+def _ppt_com_try(comtypes, src, out):
+    """一次 COM 转换尝试：先找 WPS，找不到再找 PowerPoint。"""
+    import comtypes.client
     app = None
     pres = None
     last = None
@@ -3565,12 +3705,40 @@ def _ppt_to_pdf_direct(src, out):
                 app.Quit()
         except Exception:
             pass
+    if last is not None:
+        raise last
+
+
+def _ppt_to_pdf_direct(src, out):
+    """真正调用本机 WPS / PowerPoint 的 COM 接口；只在独立子进程里跑，避免干扰主程序。"""
+    try:
+        import comtypes
+        import comtypes.client
+    except Exception:
+        raise RuntimeError('缺少 comtypes 组件，无法调用本机 PowerPoint/WPS')
+    comtypes.CoInitialize()
+    last = None
+    try:
+        # WPS 有时候会把 COM 服务搞成“服务器出现意外情况”，隔 3 秒换一个实例再来一次
+        for attempt in range(2):
+            try:
+                _ppt_com_try(comtypes, src, out)
+                last = None
+                break
+            except Exception as e:
+                last = e
+                if attempt == 0:
+                    time.sleep(3)
+    finally:
         try:
             comtypes.CoUninitialize()
         except Exception:
             pass
     if last is not None:
-        raise RuntimeError('PPT 转 PDF 失败（本机需安装 WPS 或 PowerPoint）：' + str(last)[:180])
+        s = str(last)
+        if '-2147417851' in s or '服务器出现意外情况' in s:
+            raise RuntimeError('这份 PPT 转不出来，文件可能已经损坏，用 WPS 直接打开看看')
+        raise RuntimeError('PPT 转 PDF 失败（本机需安装 WPS 或 PowerPoint）：' + s[:180])
     if not os.path.exists(out) or os.path.getsize(out) <= 0:
         raise RuntimeError('PPT 导出后没有生成 PDF 文件')
 
@@ -5362,6 +5530,11 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_preview(int(m.group(1)))
             return
 
+        m = re.match(r'^/docpage/(\d+)$', p)
+        if m:
+            self.serve_docpage(int(m.group(1)), q)
+            return
+
         m = re.match(r'^/file/(\d+)$', p)
         if m:
             self.serve_file(int(m.group(1)))
@@ -5855,6 +6028,61 @@ class Handler(BaseHTTPRequestHandler):
         data = {'albums': out}
         _STATS_CACHE[key] = data
         self._json(data)
+
+    def serve_docpage(self, item_id, q):
+        """/docpage/<id>            → 总页数 / 转换状态
+           /docpage/<id>?p=3&w=1400 → 第 3 页的 webp"""
+        row = doc_item_row(item_id)
+        if not row:
+            self._json({'ok': False, 'msg': '条目不存在'})
+            return
+        ext = (row[1] or '').lower()
+        if ext not in _DOC_EXT:
+            self._json({'ok': False, 'msg': '这个格式不能翻页，用系统程序打开'})
+            return
+        if not os.path.exists(row[4]):
+            self._json({'ok': False, 'msg': '文件已不在原位'})
+            return
+        try:
+            pdf = _doc_pdf_for(item_id, row)
+        except DocPending:
+            self._json({'ok': True, 'state': 'converting', 'pages': 0,
+                        'msg': '正在把演示文稿转成可翻页的预览，第一次要十几秒…'})
+            return
+        except Exception as e:
+            self._json({'ok': False, 'state': 'error', 'msg': str(e)[:220]})
+            return
+        try:
+            pages = _pdf_pages_cached(pdf)
+        except Exception:
+            self._json({'ok': False, 'state': 'error',
+                        'msg': '这份文档读不出来，可能文件损坏或被加密了'})
+            return
+        pno = (q.get('p') or [''])[0].strip()
+        if not pno:
+            self._json({'ok': True, 'state': 'ready', 'pages': pages, 'kind': ext.lstrip('.')})
+            return
+        try:
+            pno = int(pno)
+        except ValueError:
+            pno = 1
+        pno = max(1, min(pages, pno))
+        try:
+            width = int((q.get('w') or ['1400'])[0])
+        except ValueError:
+            width = 1400
+        try:
+            out = _pdf_page_image(pdf, pno, width)
+        except Exception as e:
+            self._json({'ok': False, 'msg': '这一页渲染失败：' + str(e)[:160]})
+            return
+        try:
+            with open(out, 'rb') as f:
+                data = f.read()
+        except OSError:
+            self._json({'ok': False, 'msg': '预览读取失败'})
+            return
+        self._send(200, data, 'image/webp', {'Cache-Control': 'max-age=86400'})
 
     def serve_thumb(self, item_id):
         con = connect()
@@ -6658,7 +6886,7 @@ def gui(open_path=''):
             ico = icon_file()
             img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
             menu = pystray.Menu(
-                pystray.MenuItem('打开素材坞 2.1.0', show_window, default=True),
+                pystray.MenuItem('打开素材坞 2.2.0', show_window, default=True),
                 pystray.MenuItem('立即补扫', rescan_now),
                 pystray.MenuItem('退出', quit_app),
             )
@@ -6733,4 +6961,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

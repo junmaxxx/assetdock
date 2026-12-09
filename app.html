@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.1.0 · 相册</title>
+<title>素材坞 2.2.0 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -256,6 +256,18 @@
   #lb audio{width:100%}
   #lbmedia.docw{width:min(900px,94vw);padding:14px 14px}
   .doccov{max-width:100%;max-height:74vh;object-fit:contain;display:block;border-radius:12px}
+  /* 文档翻页预览（v2.2） */
+  #lbmedia.docv{width:min(1200px,96vw);padding:0;background:transparent;box-shadow:none;
+    display:flex;flex-direction:column;gap:10px}
+  .dvbar{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+  .dvbar button{background:rgba(26,31,43,.9);border:1px solid var(--line2);color:var(--txt);
+    padding:6px 13px;border-radius:9px;font-size:12px;cursor:pointer;transition:.15s}
+  .dvbar button:hover:not(:disabled){border-color:var(--acc);background:rgba(139,108,255,.14)}
+  .dvbar button:disabled{opacity:.4;cursor:default}
+  .dvbar .dvn{min-width:86px;text-align:center;font-size:12px;color:#9aa3b8;font-variant-numeric:tabular-nums}
+  .dvstage{flex:1;min-height:0;max-height:72vh;overflow:auto;display:flex;align-items:flex-start;
+    justify-content:center;background:#0d1017;border-radius:12px;padding:8px;box-sizing:border-box}
+  .dvstage img{max-width:none;max-height:none;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.45)}
   .lbinfo{font-size:12px;color:#cfd5e3;text-align:center;max-width:92%;line-height:1.9}
   .lbinfo b{font-size:14px}
   .lbinfo .m{color:var(--dim)}
@@ -440,7 +452,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.1.0</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.0</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -492,7 +504,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.1.0 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.0 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -1473,7 +1485,11 @@ grid.addEventListener('contextmenu', e => {
 function openItem(id){
   const it = itemOf(id); if (!it) return;
   if (it.media === '图片') openViewer(id);
-  else if (it.media === '文档') openDocCover(id);
+  else if (it.media === '文档') {
+    const e = (it.ext || '').toLowerCase();
+    if (e === '.pdf' || e === '.ppt' || e === '.pptx') openDocView(id);
+    else openDocCover(id);
+  }
   else openPlayer(id);
 }
 
@@ -1483,10 +1499,12 @@ function openDocCover(id){
   document.getElementById('bmpv').style.display = 'none';
   const media = document.getElementById('lbmedia');
   media.classList.remove('aud');
+  media.classList.remove('docv');
   media.classList.add('docw');
   media.innerHTML = '<img class="doccov" src="/thumb/'+id+'" alt="">';
   document.getElementById('lbinfo').innerHTML =
     '<b>'+esc(it.name)+'</b><div class="m">文档 · 封面预览 · '+kb(it.size)+'</div>'+
+    '<div class="m">这种格式不能在里面翻页，点下面「用系统程序打开」看原文件</div>'+
     '<div class="m">'+esc(it.path)+'</div>';
   document.getElementById('lb').classList.add('on');
 }
@@ -1503,6 +1521,7 @@ function openPlayer(id){
   const media = document.getElementById('lbmedia');
   media.classList.toggle('aud', it.media !== '视频');
   media.classList.remove('docw');
+  media.classList.remove('docv');
   document.getElementById('lbinfo').innerHTML =
     '<b>'+esc(it.name)+'</b><div class="m">'+esc(it.cat)+(it.sub? ' · '+esc(it.sub):'')+' · '+kb(it.size)+'</div>'+
     '<div class="m">'+esc(it.path)+'</div>';
@@ -1591,9 +1610,105 @@ async function pollVideo(id, seq, first){
   else if (r.mode === 'direct') attachVideo(id, seq, r.url);
   else if (r.mode === 'error') tpText('这个视频打不开', esc(r.msg || '转码失败')+'<br>可以先用系统播放器看。', true, id, seq);
 }
-function closeLb(){ playSeq++; lb.classList.remove('on'); document.getElementById('lbmedia').innerHTML=''; }
+function closeLb(){ playSeq++; dvSeq++; lb.classList.remove('on'); document.getElementById('lbmedia').innerHTML=''; }
 document.getElementById('lbclose').onclick = closeLb;
 lb.addEventListener('click', e => { if (e.target.id === 'lb') closeLb(); });
+
+/* ---------- PDF / PPT 翻页预览（v2.2） ---------- */
+let dvSeq = 0;
+let dvState = {id:0, page:1, pages:0, w:1400};
+
+function openDocView(id){
+  const it = itemOf(id); if (!it) return;
+  curId = id;
+  const seq = ++dvSeq;
+  dvState = {id:id, page:1, pages:0, w:1400};
+  document.getElementById('bmpv').style.display = 'none';
+  const media = document.getElementById('lbmedia');
+  media.classList.remove('aud');
+  media.classList.remove('docw');
+  media.classList.add('docv');
+  const isPdf = (it.ext || '').toLowerCase() === '.pdf';
+  document.getElementById('lbinfo').innerHTML =
+    '<b>'+esc(it.name)+'</b><div class="m">'+(isPdf?'PDF':'演示文稿')+' · '+kb(it.size)+'</div>'+
+    '<div class="m">'+esc(it.path)+'</div>';
+  media.innerHTML =
+    '<div class="dvbar">'+
+      '<button id="dvprev" disabled>← 上一页</button>'+
+      '<span class="dvn" id="dvnum">1 / …</span>'+
+      '<button id="dvnext" disabled>下一页 →</button>'+
+      '<button id="dvzoom">清晰度 100%</button>'+
+    '</div>'+
+    '<div class="dvstage" id="dvstage"><div class="tcip"><div class="spin"></div>'+
+      '<div class="tp">正在打开…</div><div class="tm" id="dvmsg"></div></div></div>';
+  document.getElementById('dvprev').onclick = () => dvGo(dvState.page - 1, seq);
+  document.getElementById('dvnext').onclick = () => dvGo(dvState.page + 1, seq);
+  document.getElementById('dvzoom').onclick = () => {
+    dvState.w = dvState.w >= 2000 ? 1400 : 2200;
+    document.getElementById('dvzoom').textContent = '清晰度 ' + (dvState.w >= 2000 ? '150%' : '100%');
+    dvGo(dvState.page, seq, true);
+  };
+  document.getElementById('lb').classList.add('on');
+  loadDocInfo(seq);
+}
+
+async function loadDocInfo(seq){
+  const id = dvState.id;
+  while (seq === dvSeq) {
+    let r;
+    try { r = await fetch('/docpage/'+id, {cache:'no-store'}).then(x => x.json()); }
+    catch(e) { showDocErr('本地服务没有响应。', seq); return; }
+    if (seq !== dvSeq) return;
+    if (r.state === 'converting') {
+      const t = document.getElementById('dvmsg');
+      if (t) t.textContent = r.msg || '正在转换…';
+      await new Promise(res => setTimeout(res, 1200));
+      continue;
+    }
+    if (!r.ok) { showDocErr(r.msg || '打不开', seq); return; }
+    dvState.pages = r.pages || 0;
+    if (!dvState.pages) { showDocErr('这份文档没有页面。', seq); return; }
+    dvGo(1, seq, true);
+    return;
+  }
+}
+
+function dvGo(p, seq, force){
+  if (seq !== dvSeq) return;
+  if (dvState.pages) p = Math.max(1, Math.min(dvState.pages, p));
+  if (!force && p === dvState.page && document.querySelector('#dvstage img')) return;
+  dvState.page = p;
+  const st = document.getElementById('dvstage'); if (!st) return;
+  st.innerHTML = '<div class="tcip"><div class="spin"></div>'+
+    '<div class="tp">正在渲染第 '+p+' 页…</div><div class="tm"></div></div>';
+  const im = new Image();
+  im.onload = () => {
+    if (seq !== dvSeq || p !== dvState.page) return;
+    const box = document.getElementById('dvstage'); if (!box) return;
+    box.innerHTML = '';
+    box.appendChild(im);
+    box.scrollTop = 0;
+    box.scrollLeft = 0;
+    const num = document.getElementById('dvnum');
+    if (num) num.textContent = p + ' / ' + dvState.pages;
+    const bp = document.getElementById('dvprev'), bn = document.getElementById('dvnext');
+    if (bp) bp.disabled = p <= 1;
+    if (bn) bn.disabled = p >= dvState.pages;
+  };
+  im.onerror = () => { if (seq === dvSeq) showDocErr('第 ' + p + ' 页渲染失败', seq); };
+  im.src = '/docpage/'+dvState.id+'?p='+p+'&w='+dvState.w;
+  if (p < dvState.pages) { const pre = new Image(); pre.src = '/docpage/'+dvState.id+'?p='+(p+1)+'&w='+dvState.w; }
+}
+
+function showDocErr(msg, seq){
+  if (seq !== dvSeq) return;
+  const st = document.getElementById('dvstage'); if (!st) return;
+  st.innerHTML = '<div class="tcip"><div class="tp">这份文档打不开</div>'+
+    '<div class="tm">'+esc(msg || '')+'<br>可以先用系统程序看。</div>'+
+    '<div class="lbact"><button id="dvo1">用系统程序打开</button></div></div>';
+  const b = document.getElementById('dvo1');
+  if (b) b.onclick = () => act('open', dvState.id);
+}
 
 /* ---------- 内置图片查看器 ---------- */
 const vw = document.getElementById('vw');
@@ -1719,7 +1834,13 @@ window.addEventListener('resize', () => { if (vw.classList.contains('on')) fitVi
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape'){ if (vw.classList.contains('on')) closeViewer(); closeLb(); hideCtx(); }
-  if (!vw.classList.contains('on')) return;
+  if (!vw.classList.contains('on')) {
+    if (lb.classList.contains('on') && dvState.pages) {
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); dvGo(dvState.page - 1, dvSeq); }
+      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); dvGo(dvState.page + 1, dvSeq); }
+    }
+    return;
+  }
   if (e.key === 'ArrowLeft') stepViewer(-1);
   else if (e.key === 'ArrowRight') stepViewer(1);
   else if (e.key === '+' || e.key === '=') zoomAt(1.25);
@@ -1822,10 +1943,14 @@ async function deleteItem(id){
   toast(r.moved > 0 ? '已移入待删除箱 · Ctrl+Z 撤销' : ('已清掉失效索引 ' + (r.cleaned || 0) + ' 条'));
   loadFacets();
 }
+function docPageable(it){
+  const e = ((it && it.ext) || '').toLowerCase();
+  return e === '.pdf' || e === '.ppt' || e === '.pptx';
+}
 function showCtx(id, x, y){
   const it = itemOf(id); if (!it) return;
   const rows = [
-    [it.media === '图片' ? '查看图片（内置查看器）' : (it.media === '文档' ? '查看封面' : '播放'), '双击', () => openItem(id)],
+    [it.media === '图片' ? '查看图片（内置查看器）' : (it.media === '文档' ? (docPageable(it) ? '翻页查看' : '查看封面') : '播放'), '双击', () => openItem(id)],
     ['用系统程序打开', '', () => act('open', id)],
     ...((it.media === '视频' || it.media === '音频') ? [['用内置播放器打开', '全编码 mpv', () => mpvPlay(id)]] : []),
     ...(it.media === '图片' ? [['去水印…', '自动识别文字/角标后本地补背景', () => openWatermark(id)]] : []),
@@ -2792,5 +2917,6 @@ window.focusSearchFromHotkey = function(){
 </script>
 </body>
 </html>
+
 
 

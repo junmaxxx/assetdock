@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_NAME = '素材坞 2.2.1'
+APP_NAME = '素材坞 2.2.2'
 GUI_CTX = {'win': None, 'url': ''}
 
 try:
@@ -80,7 +80,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.2.1')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.2.2')
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -365,6 +365,29 @@ def ensure_dirs():
     _clean_discover_quarantine()
 
 
+_KEEPALIVE = {'con': None}
+
+
+def _keep_wal_alive():
+    """常驻一条空连接，避免每次请求关库时反复 unlink library.db-wal / -shm。
+
+    SQLite 在"最后一个连接关闭"时会删掉 -wal 和 -shm。素材坞按请求开库关库，
+    一秒内可能删好几次；万一删除动作被外部环境改写成"移入回收站"
+    （本地沙箱、带误删恢复的安全软件等），回收站会被这两个小文件灌爆。
+    留着一条常驻连接后，这两个文件随进程存活，整个运行期一次都不删。
+    """
+    if _KEEPALIVE.get('con') is not None:
+        return
+    try:
+        con = sqlite3.connect(DB, timeout=10, check_same_thread=False)
+        con.execute('PRAGMA journal_mode=WAL')
+        con.execute('PRAGMA journal_size_limit=67108864')
+        con.execute('PRAGMA wal_autocheckpoint=4000')
+        _KEEPALIVE['con'] = con
+    except Exception:
+        _KEEPALIVE['con'] = None
+
+
 def connect(timeout=30):
     con = sqlite3.connect(DB, timeout=timeout)
     con.execute('PRAGMA journal_mode=WAL')
@@ -372,6 +395,7 @@ def connect(timeout=30):
     con.execute('PRAGMA temp_store=MEMORY')
     con.execute('PRAGMA cache_size=-65536')
     con.execute('PRAGMA mmap_size=268435456')
+    con.execute('PRAGMA journal_size_limit=67108864')
     global _MIGRATED
     if not _MIGRATED:
         con.executescript(SCHEMA)
@@ -417,6 +441,7 @@ def connect(timeout=30):
         con.execute('CREATE INDEX IF NOT EXISTS idx_rename_log ON rename_log(batch)')
         con.commit()
         _MIGRATED = True
+    _keep_wal_alive()
     return con
 
 
@@ -6886,7 +6911,7 @@ def gui(open_path=''):
             ico = icon_file()
             img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
             menu = pystray.Menu(
-                pystray.MenuItem('打开素材坞 2.2.1', show_window, default=True),
+                pystray.MenuItem('打开素材坞 2.2.2', show_window, default=True),
                 pystray.MenuItem('立即补扫', rescan_now),
                 pystray.MenuItem('退出', quit_app),
             )

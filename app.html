@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.0 · 相册</title>
+<title>素材坞 2.2.1 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -265,6 +265,8 @@
   .dvbar button:hover:not(:disabled){border-color:var(--acc);background:rgba(139,108,255,.14)}
   .dvbar button:disabled{opacity:.4;cursor:default}
   .dvbar .dvn{min-width:86px;text-align:center;font-size:12px;color:#9aa3b8;font-variant-numeric:tabular-nums}
+  .dvbar button.dvsys{border-color:rgba(139,108,255,.6);color:#d3c7ff;background:rgba(139,108,255,.12)}
+  .dvbar button.dvsys:hover{border-color:var(--acc);background:rgba(139,108,255,.24)}
   .dvstage{flex:1;min-height:0;max-height:72vh;overflow:auto;display:flex;align-items:flex-start;
     justify-content:center;background:#0d1017;border-radius:12px;padding:8px;box-sizing:border-box}
   .dvstage img{max-width:none;max-height:none;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.45)}
@@ -452,7 +454,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.0</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.1</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -504,7 +506,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.0 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.1 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -1638,6 +1640,7 @@ function openDocView(id){
       '<span class="dvn" id="dvnum">1 / …</span>'+
       '<button id="dvnext" disabled>下一页 →</button>'+
       '<button id="dvzoom">清晰度 100%</button>'+
+      '<button id="dvopen" class="dvsys" title="用本机的 WPS / PowerPoint / PDF 阅读器打开原文件">用系统程序打开</button>'+
     '</div>'+
     '<div class="dvstage" id="dvstage"><div class="tcip"><div class="spin"></div>'+
       '<div class="tp">正在打开…</div><div class="tm" id="dvmsg"></div></div></div>';
@@ -1648,6 +1651,7 @@ function openDocView(id){
     document.getElementById('dvzoom').textContent = '清晰度 ' + (dvState.w >= 2000 ? '150%' : '100%');
     dvGo(dvState.page, seq, true);
   };
+  document.getElementById('dvopen').onclick = () => act('open', dvState.id);
   document.getElementById('lb').classList.add('on');
   loadDocInfo(seq);
 }

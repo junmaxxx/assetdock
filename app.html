@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.2 · 相册</title>
+<title>素材坞 2.2.3 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -454,7 +454,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.2</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.3</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -506,7 +506,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.2 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.3 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -1484,6 +1484,27 @@ grid.addEventListener('contextmenu', e => {
   setSel(id); showCtx(id, e.clientX, e.clientY);
 });
 
+/* 查看器里也能右键：图片查看器 / 视频音频播放器 / 文档翻页，调出同一套操作菜单 */
+function viewerCurId(){
+  const v = document.getElementById('vw');
+  if (v && v.classList.contains('on')) return vId || curId || 0;
+  const l = document.getElementById('lb');
+  if (l && l.classList.contains('on')) {
+    const m = document.getElementById('lbmedia');
+    if (m && m.classList.contains('docv') && dvState && dvState.id) return dvState.id;
+    return curId || 0;
+  }
+  return 0;
+}
+['vw', 'lb'].forEach(box => {
+  const el = document.getElementById(box); if (!el) return;
+  el.addEventListener('contextmenu', e => {
+    const id = viewerCurId(); if (!id) return;
+    e.preventDefault(); e.stopPropagation();
+    setSel(id); showCtx(id, e.clientX, e.clientY);
+  });
+});
+
 function openItem(id){
   const it = itemOf(id); if (!it) return;
   if (it.media === '图片') openViewer(id);
@@ -1612,7 +1633,7 @@ async function pollVideo(id, seq, first){
   else if (r.mode === 'direct') attachVideo(id, seq, r.url);
   else if (r.mode === 'error') tpText('这个视频打不开', esc(r.msg || '转码失败')+'<br>可以先用系统播放器看。', true, id, seq);
 }
-function closeLb(){ playSeq++; dvSeq++; lb.classList.remove('on'); document.getElementById('lbmedia').innerHTML=''; }
+function closeLb(){ playSeq++; dvSeq++; lb.classList.remove('on'); document.getElementById('lbmedia').innerHTML=''; if (typeof hideCtx === 'function') hideCtx(); }
 document.getElementById('lbclose').onclick = closeLb;
 lb.addEventListener('click', e => { if (e.target.id === 'lb') closeLb(); });
 
@@ -1732,7 +1753,7 @@ function openViewer(id){
   vw.classList.add('on');
   loadViewer();
 }
-function closeViewer(){ vw.classList.remove('on'); vimg.removeAttribute('src'); vId = null; }
+function closeViewer(){ vw.classList.remove('on'); vimg.removeAttribute('src'); vId = null; if (typeof hideCtx === 'function') hideCtx(); }
 
 function fitScale(){
   const r = vstage.getBoundingClientRect();
@@ -1943,6 +1964,7 @@ async function deleteItem(id){
   selSet.delete(id);
   const c = cardNode(id); if (c) c.remove();
   if (vId === id) { const b = document.getElementById('vclose'); if (b) b.click(); }
+  if (curId === id && document.getElementById('lb').classList.contains('on')) closeLb();
   document.getElementById('gtitle').innerHTML = esc(S.title) + '<s>' + num(S.total) + ' 个</s>';
   toast(r.moved > 0 ? '已移入待删除箱 · Ctrl+Z 撤销' : ('已清掉失效索引 ' + (r.cleaned || 0) + ' 条'));
   loadFacets();

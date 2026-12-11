@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.3 · 相册</title>
+<title>素材坞 2.2.4 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -224,6 +224,20 @@
   #opdlg{position:fixed;inset:0;z-index:120;display:none;align-items:center;justify-content:center;
     background:rgba(4,6,10,.62);backdrop-filter:blur(4px)}
   #opdlg.on{display:flex}
+
+  /* 检查更新 */
+  #updbtn{border-color:rgba(139,125,255,.75);color:#d3cbff;background:rgba(139,125,255,.14);font-weight:600}
+  #updbtn:hover{background:rgba(139,125,255,.24)}
+  #updwrap{position:fixed;inset:0;z-index:125;display:none;align-items:center;justify-content:center;
+    background:rgba(4,6,10,.62);backdrop-filter:blur(4px)}
+  #updwrap.on{display:flex}
+  .updnotes{max-height:220px;overflow:auto;font-size:12px;line-height:1.85;color:#a9b1c4;
+    background:#0f131b;border:1px solid rgba(62,72,94,.75);border-radius:9px;padding:10px 12px;
+    margin-bottom:12px;white-space:pre-wrap;word-break:break-word}
+  .updbar{height:6px;border-radius:4px;background:rgba(62,72,94,.55);overflow:hidden;margin:4px 0 10px}
+  .updbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#8b7dff,#4bd1c4);
+    transition:width .25s ease}
+  .updhint{font-size:12px;color:#8b93a8;margin-bottom:12px}
   .odbox{width:min(480px,92vw);background:#151a24;border:1px solid rgba(62,72,94,.9);border-radius:14px;
     padding:18px 20px 16px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
   .odh{font-size:14px;color:#e6ebf7;font-weight:600;margin-bottom:6px}
@@ -454,7 +468,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.3</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.4</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -476,6 +490,7 @@
     <button class="ghost" id="selmode">批量选择</button>
     <button class="ghost" id="reset">重置</button>
     <button class="ghost" id="toolsbtn">工具</button>
+    <button class="ghost" id="updbtn" style="display:none"></button>
   </div>
   <div class="bar" id="chips"></div>
   <div class="bar" id="diskchips" style="display:none"></div>
@@ -506,7 +521,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.3 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.4 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -551,6 +566,20 @@
 </div>
 
 <div id="ctx"></div>
+
+<div id="updwrap">
+  <div class="odbox">
+    <div class="odh" id="updtitle">发现新版本</div>
+    <div class="odm" id="updsub"></div>
+    <div class="updnotes" id="updnotes"></div>
+    <div class="updbar" id="updbar" style="display:none"><i id="updfill"></i></div>
+    <div class="updhint" id="updhint" style="display:none"></div>
+    <div class="odb">
+      <button id="updno">稍后</button>
+      <button id="updok">下载并安装</button>
+    </div>
+  </div>
+</div>
 
 <div id="opdlg">
   <div class="odbox">
@@ -2918,6 +2947,91 @@ window.focusSearchFromHotkey = function(){
   const q = document.getElementById('q');
   if (q) { q.focus(); q.select(); }
 };
+
+/* 检查更新 */
+let UPDINFO = null, UPDTIMER = null;
+function fmtSize(n){
+  if (!n) return '';
+  return n > 1048576 ? (n / 1048576).toFixed(0) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+}
+function renderUpdBadge(info){
+  UPDINFO = info;
+  const b = document.getElementById('updbtn');
+  if (info && info.has_new) {
+    b.textContent = '有新版本 ' + info.latest;
+    b.style.display = '';
+    b.title = '当前 ' + info.current + '，点击查看更新';
+  } else {
+    b.style.display = 'none';
+  }
+}
+async function checkUpdate(force){
+  try {
+    const r = await fetch('/api/update' + (force ? '?force=1' : '')).then(x => x.json());
+    renderUpdBadge(r);
+    return r;
+  } catch (e) { return null; }
+}
+function closeUpd(){ document.getElementById('updwrap').classList.remove('on'); if (UPDTIMER) { clearInterval(UPDTIMER); UPDTIMER = null; } }
+function openUpdate(){
+  const i = UPDINFO;
+  if (!i || !i.has_new) return;
+  document.getElementById('updtitle').textContent = '素材坞 ' + i.latest + ' 可以更新';
+  document.getElementById('updsub').textContent =
+    '当前 ' + i.current + ' · 安装包 ' + (fmtSize(i.size) || '未知') + ' · 装完自动重启，索引和收藏都不动';
+  document.getElementById('updnotes').textContent = i.notes || '（这一版没有写更新说明）';
+  document.getElementById('updnotes').style.display = '';
+  document.getElementById('updbar').style.display = 'none';
+  document.getElementById('updhint').style.display = 'none';
+  const ok = document.getElementById('updok');
+  ok.textContent = '下载并安装';
+  ok.disabled = false;
+  ok.onclick = startUpdate;
+  document.getElementById('updwrap').classList.add('on');
+}
+async function startUpdate(){
+  const ok = document.getElementById('updok');
+  ok.disabled = true; ok.textContent = '正在准备…';
+  const r = await fetch('/api/update/install', {method: 'POST'}).then(x => x.json()).catch(() => ({ok: false, msg: '请求失败'}));
+  if (!r.ok) {
+    ok.disabled = false; ok.textContent = '重试';
+    document.getElementById('updhint').style.display = '';
+    document.getElementById('updhint').textContent = r.msg || '更新没能开始';
+    return;
+  }
+  document.getElementById('updbar').style.display = '';
+  document.getElementById('updhint').style.display = '';
+  document.getElementById('updnotes').style.display = 'none';
+  document.getElementById('updok').style.display = 'none';
+  document.getElementById('updno').textContent = '收起';
+  pollUpdate();
+  UPDTIMER = setInterval(pollUpdate, 700);
+}
+async function pollUpdate(){
+  let d;
+  try { d = await fetch('/api/update/progress').then(x => x.json()); } catch (e) { return; }
+  const fill = document.getElementById('updfill');
+  const hint = document.getElementById('updhint');
+  if (d.phase === 'downloading') {
+    const pct = d.total ? Math.min(100, Math.round(d.done / d.total * 100)) : 0;
+    fill.style.width = pct + '%';
+    hint.textContent = '正在下载 ' + fmtSize(d.done) + ' / ' + (fmtSize(d.total) || '…') + '（' + pct + '%）';
+  } else if (d.phase === 'installing') {
+    fill.style.width = '100%';
+    hint.textContent = d.msg || '正在安装，素材坞会自动重启';
+  } else if (d.phase === 'error') {
+    fill.style.width = '0';
+    hint.textContent = d.error || '更新失败';
+    const ok = document.getElementById('updok');
+    ok.style.display = ''; ok.disabled = false; ok.textContent = '重试';
+    if (UPDTIMER) { clearInterval(UPDTIMER); UPDTIMER = null; }
+  }
+}
+document.getElementById('updbtn').onclick = () => { openUpdate(); };
+document.getElementById('updno').onclick = closeUpd;
+document.getElementById('updwrap').addEventListener('click', e => { if (e.target.id === 'updwrap') closeUpd(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeUpd(); });
+setTimeout(() => checkUpdate(false), 2500);
 
 (async function(){
   await Promise.all([loadFacets(), loadAlbums(), loadCollections()]);

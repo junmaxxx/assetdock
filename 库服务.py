@@ -44,7 +44,8 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_NAME = '素材坞 2.2.3'
+APP_VERSION = '2.2.4'
+APP_NAME = '素材坞 ' + APP_VERSION
 GUI_CTX = {'win': None, 'url': ''}
 
 try:
@@ -80,7 +81,7 @@ INDEX_JOB = {'running': False, 'phase': 'idle', 'msg': '', 'progress': 0, 'sourc
              'pages': 0, 'items': 0, 'error': '', 'started': 0}
 INDEX_LOCK = threading.Lock()
 DISCOVER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/2.2.3')
+               '(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AssetDock/' + APP_VERSION)
 DISCOVER_MAX_DL = 200 * 1024 * 1024
 DISCOVER_MAX_HTML = 6 * 1024 * 1024
 DISCOVER_MAX_THUMB = 14 * 1024 * 1024
@@ -543,6 +544,19 @@ CREATE TABLE IF NOT EXISTS rename_log(
 CREATE INDEX IF NOT EXISTS idx_rename_log ON rename_log(batch);
 """
 
+# 扫描和文件监听共用同一条 upsert，避免两处字段规则漂移
+UPSERT_SQL = ('INSERT INTO items(path,name,ext,media,size,mtime,loc,cat,sub,seen_run) '
+              'VALUES(?,?,?,?,?,?,?,?,?,?) '
+              'ON CONFLICT(path) DO UPDATE SET name=excluded.name, ext=excluded.ext, media=excluded.media, '
+              'size=excluded.size, mtime=excluded.mtime, loc=excluded.loc, cat=excluded.cat, '
+              'sub=excluded.sub, seen_run=excluded.seen_run, '
+              'w=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.w END, '
+              'h=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.h END, '
+              'alpha=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.alpha END, '
+              'colors=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN \'\' ELSE items.colors END, '
+              'dur=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.dur END, '
+              'meta_state=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.meta_state END')
+
 
 PROGRESS = {'phase': 'idle', 'scanned': 0, 'roots': 0, 'ri': 0, 'root': '',
             't0': time.time(), 'total_db': 0, 'msg': ''}
@@ -608,19 +622,7 @@ def do_scan(full=False):
         nonlocal added, updated
         if not batch:
             return
-        con.executemany(
-            'INSERT INTO items(path,name,ext,media,size,mtime,loc,cat,sub,seen_run) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?) '
-            'ON CONFLICT(path) DO UPDATE SET name=excluded.name, ext=excluded.ext, media=excluded.media, '
-            'size=excluded.size, mtime=excluded.mtime, loc=excluded.loc, cat=excluded.cat, '
-            'sub=excluded.sub, seen_run=excluded.seen_run, '
-            'w=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.w END, '
-            'h=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN NULL ELSE items.h END, '
-            'alpha=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.alpha END, '
-            'colors=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN \'\' ELSE items.colors END, '
-            'dur=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.dur END, '
-            'meta_state=CASE WHEN items.mtime<>excluded.mtime OR items.size<>excluded.size THEN 0 ELSE items.meta_state END',
-            batch)
+        con.executemany(UPSERT_SQL, batch)
         con.commit()
         batch.clear()
 
@@ -5410,6 +5412,347 @@ def discover_thumb_path(url):
     return p
 
 
+# ---------------- 检查更新 ----------------
+UPDATE_REPO = 'junmaxxx/assetdock'
+UPDATE_CACHE = os.path.join(IDX, 'update_cache.json')
+UPDATE_LOG = os.path.join(IDX, '更新日志.txt')
+UPDATE_TTL = 6 * 3600
+UPD = {'phase': 'idle', 'done': 0, 'total': 0, 'msg': '', 'error': '', 'ver': ''}
+
+
+def _ver_tuple(s):
+    nums = re.findall(r'\d+', (s or '').lstrip('vV'))
+    return tuple(int(x) for x in (nums + ['0', '0', '0'])[:3])
+
+
+def _ssl_ctx():
+    try:
+        return ssl.create_default_context(cafile=_CA_BUNDLE) if _CA_BUNDLE else ssl.create_default_context()
+    except Exception:
+        return ssl._create_unverified_context()
+
+
+def _gh_json(url, timeout=10):
+    req = urllib.request.Request(url, headers={'User-Agent': 'AssetDock/' + APP_VERSION,
+                                               'Accept': 'application/vnd.github+json'})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as r:
+        return json.loads(r.read().decode('utf-8'))
+
+
+def _upd_log(msg):
+    try:
+        os.makedirs(IDX, exist_ok=True)
+        with open(UPDATE_LOG, 'a', encoding='utf-8') as f:
+            f.write('[%s] %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), msg))
+    except Exception:
+        pass
+
+
+def check_update(force=False):
+    """查 GitHub 最新 release，结果缓存 6 小时；失败不抛异常，交给界面提示"""
+    data = None
+    try:
+        with open(UPDATE_CACHE, 'r', encoding='utf-8') as f:
+            c = json.load(f)
+        if not force and time.time() - c.get('ts', 0) < UPDATE_TTL:
+            data = c.get('data')
+    except Exception:
+        pass
+    if data is None:
+        try:
+            j = _gh_json('https://api.github.com/repos/%s/releases/latest' % UPDATE_REPO)
+            asset = {}
+            for a in (j.get('assets') or []):
+                if (a.get('name') or '').lower().endswith('.exe'):
+                    asset = a
+                    break
+            data = {'latest': (j.get('tag_name') or '').lstrip('vV'),
+                    'notes': (j.get('body') or '').strip(),
+                    'published': j.get('published_at') or '',
+                    'url': asset.get('browser_download_url') or '',
+                    'size': int(asset.get('size') or 0),
+                    'name': asset.get('name') or ''}
+            with open(UPDATE_CACHE, 'w', encoding='utf-8') as f:
+                json.dump({'ts': time.time(), 'data': data}, f, ensure_ascii=False)
+        except Exception as e:
+            return {'ok': False, 'current': APP_VERSION, 'latest': '', 'has_new': False,
+                    'msg': '检查更新失败：' + str(e)[:90]}
+    latest = data.get('latest', '')
+    has = bool(latest) and _ver_tuple(latest) > _ver_tuple(APP_VERSION)
+    return {'ok': True, 'current': APP_VERSION, 'latest': latest, 'has_new': has,
+            'url': data.get('url', ''), 'size': data.get('size', 0),
+            'name': data.get('name', ''), 'published': data.get('published', ''),
+            'notes': (data.get('notes') or '')[:4000]}
+
+
+def update_progress():
+    d = dict(UPD)
+    d['current'] = APP_VERSION
+    return d
+
+
+def update_install():
+    if UPD['phase'] in ('downloading', 'installing'):
+        return {'ok': False, 'msg': '已经在更新了'}
+    if not getattr(sys, 'frozen', False):
+        return {'ok': False, 'msg': '源码模式不自动安装，请手动运行安装包'}
+    info = check_update()
+    if not info.get('has_new') or not info.get('url'):
+        return {'ok': False, 'msg': info.get('msg') or '没有可安装的新版本'}
+    UPD.update(phase='downloading', done=0, total=int(info.get('size') or 0),
+               msg='正在下载 ' + info['latest'], error='', ver=info['latest'])
+    threading.Thread(target=_update_download, args=(info,), daemon=True).start()
+    return {'ok': True, 'ver': info['latest']}
+
+
+def _update_download(info):
+    dest = os.path.join(tempfile.gettempdir(), 'assetdock-setup-v%s.exe' % info['latest'])
+    try:
+        _upd_log('开始下载 %s' % info['url'])
+        req = urllib.request.Request(info['url'], headers={'User-Agent': 'AssetDock/' + APP_VERSION})
+        with urllib.request.urlopen(req, timeout=60, context=_ssl_ctx()) as r, open(dest, 'wb') as f:
+            total = int(r.headers.get('Content-Length') or info.get('size') or 0)
+            UPD['total'] = total
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                UPD['done'] += len(chunk)
+        size = os.path.getsize(dest)
+        if size < 1024 * 1024:
+            raise RuntimeError('安装包下载不完整（%d 字节）' % size)
+        _upd_log('下载完成 %d 字节，准备安装' % size)
+        UPD.update(phase='installing', msg='正在安装，素材坞会自动重启')
+        _run_installer(dest)
+    except Exception as e:
+        _upd_log('更新失败：%s' % e)
+        UPD.update(phase='error', error='更新失败：' + str(e)[:120])
+
+
+def _run_installer(setup):
+    """用一个脱离的 bat 调安装包，装完再把素材坞拉起来；当前进程必须退出，否则 exe 被占用"""
+    exe = os.path.abspath(sys.executable)
+    bat = os.path.join(tempfile.gettempdir(), 'assetdock_update_%d.bat' % int(time.time()))
+    lines = ['@echo off',
+             'chcp 936 >nul',
+             'timeout /t 2 /nobreak >nul',
+             '"%s" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-' % setup,
+             'if exist "%s" start "" "%s"' % (exe, exe),
+             'del "%%~f0"']
+    with open(bat, 'w', encoding='gbk', errors='replace') as f:
+        f.write('\r\n'.join(lines) + '\r\n')
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen('cmd /c "%s"' % bat, creationflags=flags, close_fds=True, cwd=tempfile.gettempdir())
+    time.sleep(0.8)
+    os._exit(0)
+
+
+# ---------------- 文件监听（增量入索引） ----------------
+WATCH = {'on': False, 'thread': None, 'pending': set(), 'removed': set(),
+         'lock': threading.Lock(), 'last_evt': 0.0, 'events': 0, 'indexed': 0,
+         'last_batch': 0.0, 'last_msg': '', 'skipped': 0}
+_watch_roots_cache = {'ts': 0, 'roots': [], 'skip': []}
+
+
+def _watch_roots():
+    """监听范围与扫描范围一致；每 10 分钟刷新一次规则，改了 扫描范围.txt 不用重启"""
+    if time.time() - _watch_roots_cache['ts'] < 600 and _watch_roots_cache['roots']:
+        return _watch_roots_cache['roots'], _watch_roots_cache['skip']
+    roots = load_list('扫描范围.txt', default_roots())
+    skip = [s.lower() for s in load_list('跳过目录.txt', DEFAULT_SKIP)]
+    skip.append(os.path.abspath(BASE).lower() + os.sep)
+    live = []
+    for r in roots:
+        low = os.path.abspath(r).lower().rstrip('\\') + '\\'
+        if any(s in low for s in skip):
+            continue
+        if os.path.isdir(r):
+            live.append(r)
+    _watch_roots_cache.update(ts=time.time(), roots=live, skip=skip)
+    return live, skip
+
+
+def _watch_skipped(path, skip):
+    low = path.lower()
+    return any(s in low for s in skip)
+
+
+def _watch_index_files(paths):
+    """把新出现/改动过的文件写进索引，字段规则和 do_scan 完全一致"""
+    if not paths:
+        return 0
+    con = connect()
+    try:
+        con.executescript(SCHEMA)
+        run_id = con.execute('SELECT MAX(seen_run) FROM items').fetchone()[0] or 1
+        rows = []
+        for p in paths:
+            fn = os.path.basename(p)
+            if not fn or fn.startswith('~$') or fn.startswith('._'):
+                continue
+            ext = os.path.splitext(fn)[1]
+            media = media_of(ext)
+            if not media:
+                continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if is_cloud_placeholder(st) or st.st_size <= 0:
+                continue
+            if ext.lower() == '.ts':
+                try:
+                    with open(p, 'rb') as fh:
+                        if fh.read(1) != b'\x47':
+                            continue
+                except OSError:
+                    continue
+            rows.append((p, fn, ext.lower(), media, st.st_size, int(st.st_mtime),
+                         location_of(p), guess_cat(p, media), sub_of(p, media), run_id))
+        if rows:
+            con.executemany(UPSERT_SQL, rows)
+            con.commit()
+        return len(rows)
+    finally:
+        con.close()
+
+
+def _watch_drop_files(paths):
+    if not paths:
+        return 0
+    con = connect()
+    n = 0
+    try:
+        for p in paths:
+            cur = con.execute('DELETE FROM items WHERE path=? OR path LIKE ?',
+                              (p, p.rstrip('\\') + '\\%'))
+            n += cur.rowcount or 0
+        con.commit()
+    finally:
+        con.close()
+    return n
+
+
+def _watch_apply(pend, rem):
+    roots, skip = _watch_roots()
+    files = []
+    for p in pend:
+        if _watch_skipped(p, skip):
+            continue
+        if os.path.isdir(p):
+            for dirpath, dirnames, filenames in os.walk(p):
+                low = dirpath.lower().rstrip('\\') + '\\'
+                dirnames[:] = [d for d in dirnames if not any(s in (low + d.lower() + '\\') for s in skip)]
+                for fn in filenames:
+                    files.append(os.path.join(dirpath, fn))
+                if len(files) > 5000:
+                    print('  监听：单个新目录超过 5000 个文件，先收前 5000，剩下的交给下次对账')
+                    break
+        elif os.path.exists(p):
+            files.append(p)
+    files = [f for f in files if not _watch_skipped(f, skip)]
+    added = _watch_index_files(files)
+    gone = _watch_drop_files([p for p in rem if not _watch_skipped(p, skip)])
+    if added or gone:
+        bump_data()
+        WATCH['indexed'] += added
+        WATCH['last_batch'] = time.time()
+        WATCH['last_msg'] = '监听：新增/更新 %d，移除 %d' % (added, gone)
+        print('· ' + WATCH['last_msg'])
+        try:
+            start_meta_index()
+        except Exception:
+            pass
+
+
+def watch_status():
+    return {'on': WATCH['on'], 'events': WATCH['events'], 'indexed': WATCH['indexed'],
+            'pending': len(WATCH['pending']) + len(WATCH['removed']),
+            'last_batch': WATCH['last_batch'], 'msg': WATCH['last_msg']}
+
+
+def _watch_worker():
+    while True:
+        time.sleep(1.5)
+        pend = rem = None
+        with WATCH['lock']:
+            if not WATCH['pending'] and not WATCH['removed']:
+                continue
+            quiet = time.time() - WATCH['last_evt'] >= 1.5
+            overdue = time.time() - (WATCH['last_batch'] or 0) >= 3.0
+            if not (quiet or overdue):
+                continue
+            pend = list(WATCH['pending'])[:4000]
+            rem = list(WATCH['removed'])[:4000]
+            WATCH['pending'].difference_update(pend)
+            WATCH['removed'].difference_update(rem)
+        try:
+            _watch_apply(pend, rem)
+        except Exception as e:
+            print('  监听处理失败：%s' % e)
+        finally:
+            WATCH['last_batch'] = time.time()
+
+
+def start_watch():
+    """起 ReadDirectoryChangesW 监听；没装 watchdog 就静默退回定时补扫"""
+    if WATCH['thread']:
+        return False
+    try:
+        from watchdog.observers import Observer
+        from watchdog.events import FileSystemEventHandler
+    except Exception as e:
+        print('· 文件监听不可用（%s），继续用定时补扫' % e)
+        return False
+    roots, skip = _watch_roots()
+    if not roots:
+        print('· 文件监听：没有可监听的范围')
+        return False
+
+    class _H(FileSystemEventHandler):
+        def on_any_event(self, ev):
+            try:
+                if ev.event_type in ('opened', 'closed', 'closed_no_write'):
+                    return
+                if ev.is_directory:
+                    # 只有新建目录才值得进去抓一遍；目录的 modified 事件太吵（根目录被写一下就是一次）
+                    if ev.event_type != 'created':
+                        return
+                elif not media_of(os.path.splitext(ev.src_path)[1]):
+                    return
+                with WATCH['lock']:
+                    WATCH['last_evt'] = time.time()
+                    WATCH['events'] += 1
+                    if ev.event_type == 'deleted':
+                        WATCH['removed'].add(ev.src_path)
+                    elif ev.event_type == 'moved':
+                        WATCH['removed'].add(ev.src_path)
+                        if ev.dest_path:
+                            WATCH['pending'].add(ev.dest_path)
+                    else:
+                        WATCH['pending'].add(ev.src_path)
+            except Exception:
+                pass
+
+    try:
+        obs = Observer(timeout=1)
+        h = _H()
+        for r in roots:
+            obs.schedule(h, r, recursive=True)
+        obs.daemon = True
+        obs.start()
+    except Exception as e:
+        print('· 文件监听启动失败：%s' % e)
+        return False
+    WATCH['on'] = True
+    WATCH['last_batch'] = time.time()
+    threading.Thread(target=_watch_worker, daemon=True).start()
+    WATCH['thread'] = True
+    print('· 文件监听已开启：' + '、'.join(roots))
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'MediaLib'
 
@@ -5454,6 +5797,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == '/api/progress':
             self._json(get_progress())
+            return
+
+        if p == '/api/update':
+            self._json(check_update(force=(q.get('force') or ['0'])[0] == '1'))
+            return
+        if p == '/api/update/install':
+            self._json(update_install())
+            return
+        if p == '/api/update/progress':
+            self._json(update_progress())
+            return
+        if p == '/api/watch':
+            self._json(watch_status())
             return
 
         if p == '/api/facets':
@@ -6577,6 +6933,7 @@ def start_http(quiet=False, defer_scan=False):
         pass
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     threading.Thread(target=auto_scan_loop, daemon=True).start()
+    start_watch()
     start_meta_index()
     if need:
         set_progress(phase='scan', scanned=0, roots=0, ri=0, root='',
@@ -6599,7 +6956,7 @@ def serve(no_open=False):
             webbrowser.open(url)
         return
     print('素材坞已启动：' + url)
-    print('关掉窗口即停止服务。开着的时候每 15 分钟自动补扫，新素材会自动出现。')
+    print('关掉窗口即停止服务。开着的时候新素材会实时进库，另有 6 小时一次的兜底补扫。')
     if not no_open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
@@ -6911,7 +7268,7 @@ def gui(open_path=''):
             ico = icon_file()
             img = Image.open(ico) if ico else Image.new('RGBA', (64, 64), (29, 33, 45, 255))
             menu = pystray.Menu(
-                pystray.MenuItem('打开素材坞 2.2.3', show_window, default=True),
+                pystray.MenuItem('打开' + APP_NAME, show_window, default=True),
                 pystray.MenuItem('立即补扫', rescan_now),
                 pystray.MenuItem('退出', quit_app),
             )
@@ -6939,12 +7296,16 @@ def gui(open_path=''):
     webview.start()
 
 
-def auto_scan_loop(interval=900):
-    """服务在跑的时候定时补扫，新出的素材自动进库"""
-    time.sleep(120)
+def auto_scan_loop(interval=21600):
+    """兜底补扫：文件监听开着时只做低频校账（6 小时一次），关掉时也还是 6 小时一次"""
+    time.sleep(300)
     while True:
         try:
-            print('· 自动补扫…')
+            if WATCH['on']:
+                # 监听可能漏掉极端情况（跨盘移动、权限变化），低频对一次账
+                print('· 定时对账（文件监听兜底）…')
+            else:
+                print('· 自动补扫…')
             do_scan()
         except Exception as e:
             print('  补扫失败：%s' % e)

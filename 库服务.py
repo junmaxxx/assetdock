@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_VERSION = '2.2.4'
+APP_VERSION = '2.2.5'
 APP_NAME = '素材坞 ' + APP_VERSION
 GUI_CTX = {'win': None, 'url': ''}
 
@@ -3469,22 +3469,7 @@ def api_batch_undo(self):
 
 def api_meta_export(self):
     con = connect()
-    rows = con.execute(
-        "SELECT i.id,i.sha,i.path,i.name,i.size,i.exported_at,"
-        "(SELECT group_concat(t.name,'|') FROM item_tags it JOIN tags t ON t.id=it.tag_id "
-        "WHERE it.item_id=i.id) tags,"
-        "(SELECT 1 FROM fav f WHERE f.item_id=i.id) fav,"
-        "(SELECT group_concat(c.name,'|') FROM collection_items ci JOIN collections c ON c.id=ci.collection_id "
-        "WHERE ci.item_id=i.id) cols "
-        "FROM items i WHERE i.exported_at>0 OR EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id) "
-        "OR EXISTS(SELECT 1 FROM fav f WHERE f.item_id=i.id) "
-        "OR EXISTS(SELECT 1 FROM collection_items ci WHERE ci.item_id=i.id)").fetchall()
-    items = []
-    for iid, sha, path, name, size, exported, tags, fav, cols in rows:
-        items.append({'sha': sha or '', 'path': path or '', 'name': name or '', 'size': size or 0,
-                      'tags': [x for x in (tags or '').split('|') if x],
-                      'fav': bool(fav), 'collections': [x for x in (cols or '').split('|') if x],
-                      'exported_at': exported or 0})
+    items = _meta_collect(con)
     con.close()
     out = {'format': 'assetdock-meta-v1', 'exported_at': int(time.time()), 'items': items}
     fn = os.path.join(EXPORT_DIR, '素材坞元数据_' + _stamp() + '.json')
@@ -3500,55 +3485,11 @@ def api_meta_merge(self):
         self._json({'ok': False, 'msg': '不是有效的元数据文件'}, 400)
         return
     con = connect()
-    now = int(time.time())
-    added_tags = added_fav = added_cols = 0
-    for it in items[:50000]:
-        if not isinstance(it, dict):
-            continue
-        iid = None
-        sha = (it.get('sha') or '').strip()
-        path = (it.get('path') or '').strip()
-        if sha:
-            r = con.execute('SELECT id FROM items WHERE sha=? LIMIT 1', (sha,)).fetchone()
-            if r:
-                iid = r[0]
-        if not iid and path:
-            r = con.execute('SELECT id FROM items WHERE path=? LIMIT 1', (path,)).fetchone()
-            if r:
-                iid = r[0]
-        if not iid:
-            continue
-        for tag in (it.get('tags') or []):
-            tag = str(tag).strip()[:24]
-            if not tag:
-                continue
-            con.execute('INSERT OR IGNORE INTO tags(name) VALUES(?)', (tag,))
-            tid = con.execute('SELECT id FROM tags WHERE name=?', (tag,)).fetchone()[0]
-            if con.execute('INSERT OR IGNORE INTO item_tags(item_id,tag_id) VALUES(?,?)',
-                           (iid, tid)).rowcount:
-                added_tags += 1
-        if it.get('fav'):
-            if con.execute('INSERT OR IGNORE INTO fav(item_id,created_at) VALUES(?,?)',
-                           (iid, now)).rowcount:
-                added_fav += 1
-        for cname in (it.get('collections') or []):
-            cname = str(cname).strip()[:40]
-            if not cname:
-                continue
-            con.execute('INSERT OR IGNORE INTO collections(name,created_at,updated_at) VALUES(?,?,?)',
-                        (cname, now, now))
-            cid = con.execute('SELECT id FROM collections WHERE name=?', (cname,)).fetchone()[0]
-            if con.execute('INSERT OR IGNORE INTO collection_items(collection_id,item_id,added_at) VALUES(?,?,?)',
-                           (cid, iid, now)).rowcount:
-                added_cols += 1
-        exported = int(it.get('exported_at') or 0)
-        if exported:
-            con.execute('UPDATE items SET exported_at=MAX(COALESCE(exported_at,0),?) WHERE id=?',
-                        (exported, iid))
+    r = _meta_apply(con, items)
     con.commit(); con.close()
     bump_data()
-    self._json({'ok': True, 'tags': added_tags, 'fav': added_fav,
-                'collections': added_cols, 'items': len(items)})
+    self._json({'ok': True, 'tags': r['tags'], 'fav': r['fav'],
+                'collections': r['collections'], 'items': len(items)})
 
 
 def api_batch_move(self, ids_s, dest, mkdir=0):
@@ -5753,6 +5694,1230 @@ def start_watch():
     return True
 
 
+# ================= v2.2.5 云空间（CloudBase 云存储） =================
+CLOUD_CFG = os.path.join(IDX, '云空间配置.json')
+CLOUD_DL_DIR = os.path.join(EXPORT_DIR, '云空间下载')
+CLOUD_MAX_FILE = 200 * 1024 * 1024
+CLOUD_JOB = {'running': False, 'phase': 'idle', 'done': 0, 'total': 0, 'ok': 0, 'failed': 0,
+             'skipped': 0, 'bytes': 0, 'msg': '', 'error': '', 't0': 0, 'cancel': False}
+CLOUD_LOCK = threading.Lock()
+_CLOUD_MEM = {'devices_ts': 0, 'devices': None, 'lib_ts': 0, 'lib': None}
+
+CLOUD_GUIDE = """素材坞 · 云空间接入说明（给别人用）
+
+每个人用他自己的腾讯云账号建一个自己的云开发（CloudBase）环境，素材数据只存在他自己的环境里，彼此看不到。
+
+步骤：
+1. 打开腾讯云开发控制台 https://tcb.cloud.tencent.com/dev ，用微信/QQ 登录并开通一个环境（个人版即可）。
+   记下环境 ID（形如 xxx-xxxxxxxx，在控制台左上角/环境列表里）。
+2. 在控制台「身份认证 / API Key」里创建一个 API Key（服务端密钥，不要发给别人）。
+3. 打开素材坞 → 顶部「筛选/工具」→「云空间」，把 环境 ID 和 API Key 填进「接入我的环境」，点「测试并启用」。
+4. 第一次接入的这台设备会自动成为这个云空间的「拥有者设备」。
+5. 其他设备（比如另一台电脑）用同一个环境 ID + API Key 接入时，会出现在「我的设备 → 待批准」里，
+   在拥有者设备上点「批准」，这台设备才能读写云空间。
+
+说明：
+- 云空间 = 你 CloudBase 环境里的云存储（assetdock/<空间名>/ 目录），只存你主动上传的素材和元数据。
+- 拥有者设备可随时在「我的设备」里移除/拒绝别的设备；本机云空间默认只给已批准设备用。
+- 每个使用者的环境 ID、API Key 只保存在他自己电脑的 00_索引\\云空间配置.json 里。
+"""
+
+
+def _cloud_load():
+    try:
+        with open(CLOUD_CFG, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cloud_save(d):
+    try:
+        os.makedirs(IDX, exist_ok=True)
+        tmp = CLOUD_CFG + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CLOUD_CFG)
+        return True
+    except Exception:
+        return False
+
+
+def _cloud_this_device_name():
+    try:
+        import platform
+        return (platform.node() or '我的电脑')[:32]
+    except Exception:
+        return '我的电脑'
+
+
+def _cloud_device_id(cfg=None):
+    cfg = cfg if cfg is not None else _cloud_load()
+    did = cfg.get('deviceId') or ''
+    if not did:
+        did = uuid.uuid4().hex[:12]
+        cfg['deviceId'] = did
+        if not cfg.get('deviceName'):
+            cfg['deviceName'] = _cloud_this_device_name()
+        _cloud_save(cfg)
+    return did
+
+
+def _cloud_space(cfg):
+    return cfg.get('space') or 'main'
+
+
+def _cloud_api(cfg, path, body, timeout=30):
+    """调用 CloudBase HTTP API，返回 (status, parsed_or_text)"""
+    req = urllib.request.Request('https://%s.api.tcloudbasegateway.com%s' % (cfg['envId'], path),
+                                 data=json.dumps(body, ensure_ascii=False).encode('utf-8'), method='POST')
+    req.add_header('Authorization', 'Bearer ' + cfg['apiKey'])
+    req.add_header('Content-Type', 'application/json')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as r:
+            txt = r.read().decode('utf-8', 'replace')
+            try:
+                return r.status, json.loads(txt)
+            except Exception:
+                return r.status, txt
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode('utf-8', 'replace')
+        try:
+            return e.code, json.loads(txt)
+        except Exception:
+            return e.code, txt
+    except Exception as e:
+        return -1, str(e)
+
+
+def _cloud_obj_id(cfg, object_id):
+    return 'cloud://%s.%s/%s' % (cfg['envId'], cfg.get('bucket') or '', object_id)
+
+
+def _cloud_upload_info(cfg, object_id):
+    st, r = _cloud_api(cfg, '/v1/storages/get-objects-upload-info', [{'objectId': object_id}])
+    if st != 200 or not isinstance(r, list) or not r or r[0].get('code'):
+        if isinstance(r, list) and r:
+            return None, r[0].get('message') or ('HTTP %s' % st)
+        if isinstance(r, dict):
+            return None, r.get('message') or ('HTTP %s' % st)
+        return None, ('HTTP %s' % st) if st != 200 else '云端返回异常'
+    info = r[0]
+    cid = info.get('cloudObjectId') or ''
+    if cid.startswith('cloud://') and not cfg.get('bucket'):
+        try:
+            cfg['bucket'] = cid[len('cloud://'):].split('/', 1)[0].split('.', 1)[1]
+            _cloud_save(cfg)
+        except Exception:
+            pass
+    return info, ''
+
+
+def _cloud_put_bytes(cfg, object_id, data, ctype='application/octet-stream', timeout=60):
+    info, err = _cloud_upload_info(cfg, object_id)
+    if not info:
+        return False, '获取上传地址失败：' + err
+    req = urllib.request.Request(info['uploadUrl'], data=data, method='PUT')
+    req.add_header('Authorization', info.get('authorization', ''))
+    req.add_header('X-Cos-Security-Token', info.get('token', ''))
+    req.add_header('X-Cos-Meta-Fileid', info.get('cloudObjectMeta', ''))
+    req.add_header('Content-Type', ctype)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as resp:
+            resp.read()
+        return True, ''
+    except urllib.error.HTTPError as e:
+        return False, '上传失败 HTTP %s' % e.code
+    except Exception as e:
+        return False, '上传失败：%s' % str(e)[:120]
+
+
+def _cloud_put_file(cfg, object_id, path, timeout=600):
+    info, err = _cloud_upload_info(cfg, object_id)
+    if not info:
+        return False, '获取上传地址失败：' + err
+    import http.client
+    u = urlparse(info['uploadUrl'])
+    try:
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=_ssl_ctx())
+        q = u.path + (('?' + u.query) if u.query else '')
+        size = os.path.getsize(path)
+        conn.putrequest('PUT', q)
+        conn.putheader('Authorization', info.get('authorization', ''))
+        conn.putheader('X-Cos-Security-Token', info.get('token', ''))
+        conn.putheader('X-Cos-Meta-Fileid', info.get('cloudObjectMeta', ''))
+        conn.putheader('Content-Type', 'application/octet-stream')
+        conn.putheader('Content-Length', str(size))
+        conn.endheaders()
+        with open(path, 'rb') as f:
+            while True:
+                chunk = f.read(256 * 1024)
+                if not chunk:
+                    break
+                conn.send(chunk)
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        if 200 <= resp.status < 300:
+            return True, ''
+        return False, '上传失败 HTTP %s %s' % (resp.status, body[:100])
+    except Exception as e:
+        return False, '上传失败：%s' % str(e)[:120]
+
+
+def _cloud_download_url(cfg, object_id, timeout=30):
+    url = ''
+    if object_id.endswith('.json'):
+        return 'https://%s.storage.tcloudbase.com/%s?t=%d' % (cfg['envId'], quote(object_id, safe='/'), int(time.time() * 1000))
+    if cfg.get('bucket'):
+        st, r = _cloud_api(cfg, '/v1/storages/get-objects-download-info',
+                           [{'cloudObjectId': _cloud_obj_id(cfg, object_id)}], timeout=timeout)
+        if st == 200 and isinstance(r, list) and r and not r[0].get('code'):
+            url = r[0].get('downloadUrl') or ''
+    if not url:
+        url = 'https://%s.storage.tcloudbase.com/%s' % (cfg['envId'], quote(object_id, safe='/'))
+    return url
+
+
+def _cloud_get_bytes(cfg, object_id, timeout=60):
+    url = _cloud_download_url(cfg, object_id)
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'AssetDock/' + APP_VERSION})
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as resp:
+            return resp.read()
+    except Exception:
+        return None
+
+
+def _cloud_get_to_file(cfg, object_id, target, timeout=600):
+    import http.client
+    url = _cloud_download_url(cfg, object_id)
+    u = urlparse(url)
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=_ssl_ctx())
+        q = u.path + (('?' + u.query) if u.query else '')
+        conn.request('GET', q, headers={'User-Agent': 'AssetDock/' + APP_VERSION})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            body = resp.read()[:120]
+            conn.close()
+            return False, '下载失败 HTTP %s %s' % (resp.status, body.decode('utf-8', 'replace'))
+        tmp = target + '.part'
+        with open(tmp, 'wb') as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        conn.close()
+        os.replace(tmp, target)
+        return True, ''
+    except Exception as e:
+        return False, '下载失败：%s' % str(e)[:120]
+
+
+def _cloud_delete_objects(cfg, object_ids):
+    if not object_ids:
+        return True, ''
+    st, r = _cloud_api(cfg, '/v1/storages/delete-objects',
+                       [{'cloudObjectId': _cloud_obj_id(cfg, o)} for o in object_ids])
+    if st != 200:
+        return False, '删除失败 HTTP %s' % st
+    return True, ''
+
+
+def _cloud_devices(cfg, force=False):
+    now = time.time()
+    if not force and _CLOUD_MEM['devices'] is not None and now - _CLOUD_MEM['devices_ts'] < 20:
+        return _CLOUD_MEM['devices']
+    raw = _cloud_get_bytes(cfg, 'assetdock/%s/devices.json' % _cloud_space(cfg))
+    reg = None
+    if raw:
+        try:
+            reg = json.loads(raw.decode('utf-8'))
+        except Exception:
+            reg = None
+    if not (isinstance(reg, dict) and isinstance(reg.get('devices'), list)):
+        reg = None
+    if reg is not None:
+        _CLOUD_MEM['devices'] = reg
+        _CLOUD_MEM['devices_ts'] = now
+    else:
+        reg = _CLOUD_MEM['devices']
+    return reg
+
+
+def _cloud_devices_save(cfg, reg):
+    reg['updatedAt'] = int(time.time())
+    ok, err = _cloud_put_bytes(cfg, 'assetdock/%s/devices.json' % _cloud_space(cfg),
+                               json.dumps(reg, ensure_ascii=False, indent=2).encode('utf-8'), 'application/json')
+    if ok:
+        _CLOUD_MEM['devices'] = reg
+        _CLOUD_MEM['devices_ts'] = time.time()
+    return ok, err
+
+
+def _cloud_lib(cfg, force=False, lib=None):
+    now = time.time()
+    if lib is None and not force and _CLOUD_MEM['lib'] is not None and now - _CLOUD_MEM['lib_ts'] < 30:
+        return _CLOUD_MEM['lib']
+    if lib is None:
+        raw = _cloud_get_bytes(cfg, 'assetdock/%s/library.json' % _cloud_space(cfg))
+        lib = None
+        if raw:
+            try:
+                lib = json.loads(raw.decode('utf-8'))
+            except Exception:
+                lib = None
+        if not (isinstance(lib, dict) and isinstance(lib.get('files'), dict)):
+            lib = {'format': 'assetdock-cloud-v1', 'space': _cloud_space(cfg), 'files': {}}
+    _CLOUD_MEM['lib'] = lib
+    _CLOUD_MEM['lib_ts'] = now
+    return lib
+
+
+def _cloud_lib_save(cfg, lib):
+    lib['updatedAt'] = int(time.time())
+    lib['space'] = _cloud_space(cfg)
+    ok, err = _cloud_put_bytes(cfg, 'assetdock/%s/library.json' % _cloud_space(cfg),
+                               json.dumps(lib, ensure_ascii=False).encode('utf-8'), 'application/json')
+    if ok:
+        _CLOUD_MEM['lib'] = lib
+        _CLOUD_MEM['lib_ts'] = time.time()
+    return ok, err
+
+
+def _cloud_guard(cfg=None, force=True):
+    cfg = cfg if cfg is not None else _cloud_load()
+    if not cfg.get('envId') or not cfg.get('apiKey'):
+        return False, '云空间还没配置：先填环境 ID 和 API Key，点「测试并启用」'
+    reg = _cloud_devices(cfg, force=force)
+    if not reg:
+        return False, '连不上云空间或云端设备表不存在，请重新点「测试并启用」'
+    did = cfg.get('deviceId') or _cloud_device_id(cfg)
+    me = next((x for x in reg.get('devices', []) if x.get('id') == did), None)
+    if not me:
+        return False, '这台设备还没登记，请重新点「测试并启用」'
+    if me.get('status') != 'approved':
+        return False, '这台设备正在等待拥有者批准：在已批准的设备上打开「云空间 → 我的设备」点批准'
+    return True, ''
+
+
+def cloud_setup(envId, apiKey):
+    envId = (envId or '').strip()
+    apiKey = (apiKey or '').strip()
+    if not envId or not apiKey:
+        return {'ok': False, 'msg': '请填写环境 ID 和 API Key'}
+    if not re.match(r'^[A-Za-z0-9\-_.]+$', envId):
+        return {'ok': False, 'msg': '环境 ID 格式不对（形如 xxx-xxxxxxxx）'}
+    if any(c in apiKey for c in ' \r\n\t'):
+        return {'ok': False, 'msg': 'API Key 里有空格或换行，请重新复制'}
+    cfg = _cloud_load()
+    cfg.update({'envId': envId, 'apiKey': apiKey, 'enabled': True})
+    if not cfg.get('space'):
+        cfg['space'] = 'main'
+    if not cfg.get('deviceId'):
+        cfg['deviceId'] = uuid.uuid4().hex[:12]
+    if not cfg.get('deviceName'):
+        cfg['deviceName'] = _cloud_this_device_name()
+    cfg.pop('bucket', None)
+    info, err = _cloud_upload_info(cfg, 'assetdock/%s/__ping__' % _cloud_space(cfg))
+    if not info:
+        if '401' in err or 'invalid' in err.lower() or 'Credentials' in err:
+            return {'ok': False, 'msg': 'API Key 无效或已过期（' + err[:80] + '）'}
+        return {'ok': False, 'msg': '连接失败：' + err[:140]}
+    cfg['updatedAt'] = int(time.time())
+    _cloud_save(cfg)
+    _CLOUD_MEM['devices'] = None
+    _CLOUD_MEM['lib'] = None
+    now = int(time.time())
+    did, name = cfg['deviceId'], cfg['deviceName']
+    reg = _cloud_devices(cfg, force=True)
+    if not reg:
+        reg = {'space': _cloud_space(cfg), 'ownerDevice': did, 'updatedAt': now,
+               'devices': [{'id': did, 'name': name, 'status': 'approved', 'role': 'owner',
+                            'addedAt': now, 'lastSeen': now}]}
+        ok, err2 = _cloud_devices_save(cfg, reg)
+        if not ok:
+            return {'ok': False, 'msg': '设备表写入失败：' + err2}
+        return {'ok': True, 'status': 'owner', 'msg': '已连接，这台设备是云空间的拥有者设备'}
+    devs = reg.setdefault('devices', [])
+    me = next((d for d in devs if d.get('id') == did), None)
+    if not me:
+        devs.append({'id': did, 'name': name, 'status': 'pending', 'role': 'member',
+                     'addedAt': now, 'lastSeen': now})
+        ok, err2 = _cloud_devices_save(cfg, reg)
+        if not ok:
+            return {'ok': False, 'msg': '登记设备失败：' + err2}
+        return {'ok': True, 'status': 'pending',
+                'msg': '已连接。这是新设备，需要先在拥有者设备的「云空间 → 我的设备」里批准'}
+    me['lastSeen'] = now
+    if not me.get('name'):
+        me['name'] = name
+    ok, err2 = _cloud_devices_save(cfg, reg)
+    if not ok:
+        return {'ok': False, 'msg': '更新设备状态失败：' + err2}
+    if me.get('status') != 'approved':
+        return {'ok': True, 'status': me.get('status') or 'pending',
+                'msg': '这台设备还在等待拥有者批准'}
+    return {'ok': True, 'status': 'approved', 'role': me.get('role') or 'member',
+            'msg': '已连接云空间'}
+
+
+def cloud_status():
+    cfg = _cloud_load()
+    _far = (not _CLOUD_MEM['devices']) or (time.time() - _CLOUD_MEM['devices_ts'] > 10)
+    out = {'ok': True, 'configured': bool(cfg.get('envId') and cfg.get('apiKey')),
+           'envId': cfg.get('envId') or '', 'space': _cloud_space(cfg),
+           'deviceId': cfg.get('deviceId') or '', 'deviceName': cfg.get('deviceName') or _cloud_this_device_name(),
+           'keyTail': (cfg.get('apiKey') or '')[-4:], 'role': '', 'approved': False, 'isOwner': False,
+           'ownerDevice': '', 'devices': [], 'pending': 0, 'isOwnerDevice': False,
+           'library': {'count': 0, 'bytes': 0, 'updatedAt': 0}, 'job': dict(CLOUD_JOB),
+           'downloadDir': CLOUD_DL_DIR, 'maxFile': CLOUD_MAX_FILE, 'msg': ''}
+    if not out['configured']:
+        out['msg'] = '还没接入云空间'
+        return out
+    reg = _cloud_devices(cfg, force=_far)
+    if not reg:
+        out['msg'] = '连不上云空间或云端设备表不存在，请重新点「测试并启用」'
+        return out
+    did = cfg.get('deviceId') or _cloud_device_id(cfg)
+    devs = reg.get('devices', [])
+    me = next((d for d in devs if d.get('id') == did), None)
+    out['role'] = (me or {}).get('role') or 'guest'
+    out['approved'] = bool(me and me.get('status') == 'approved')
+    out['isOwner'] = bool(me and me.get('role') == 'owner')
+    out['ownerDevice'] = reg.get('ownerDevice') or ''
+    out['isOwnerDevice'] = out['isOwner']
+    out['devices'] = [{'id': d.get('id'), 'name': d.get('name') or '', 'status': d.get('status') or '',
+                       'role': d.get('role') or '', 'addedAt': d.get('addedAt') or 0,
+                       'lastSeen': d.get('lastSeen') or 0, 'me': d.get('id') == did} for d in devs]
+    out['pending'] = sum(1 for d in devs if d.get('status') == 'pending')
+    if out['approved']:
+        lib = _cloud_lib(cfg) or {'files': {}}
+        fl = list((lib.get('files') or {}).values())
+        out['library'] = {'count': len(fl), 'bytes': sum(int(x.get('size') or 0) for x in fl),
+                          'updatedAt': lib.get('updatedAt') or 0}
+        out['msg'] = '已连接'
+    elif me:
+        out['msg'] = '等待拥有者批准这台设备'
+    else:
+        out['msg'] = '这台设备还没登记'
+    return out
+
+
+def cloud_device_action(action, did):
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    reg = _cloud_devices(cfg, force=True)
+    if not reg:
+        return {'ok': False, 'msg': '云端设备表不存在'}
+    my = cfg.get('deviceId')
+    devs = reg.get('devices', [])
+    mine = next((d for d in devs if d.get('id') == my), None)
+    if not mine or mine.get('role') != 'owner':
+        return {'ok': False, 'msg': '只有拥有者设备能管理设备'}
+    tgt = next((d for d in devs if d.get('id') == did), None)
+    if not tgt:
+        return {'ok': False, 'msg': '没有这台设备'}
+    if tgt.get('role') == 'owner' or tgt.get('id') == my:
+        return {'ok': False, 'msg': '拥有者设备不能移除或拒绝自己'}
+    if action == 'approve':
+        tgt['status'] = 'approved'
+    elif action in ('deny', 'remove'):
+        devs.remove(tgt)
+    else:
+        return {'ok': False, 'msg': '未知操作'}
+    ok2, err = _cloud_devices_save(cfg, reg)
+    if not ok2:
+        return {'ok': False, 'msg': '保存失败：' + err}
+    return {'ok': True, 'msg': '已批准' if action == 'approve' else '已移除', 'status': cloud_status()}
+
+
+def cloud_library():
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg, 'files': [], 'count': 0, 'bytes': 0}
+    lib = _cloud_lib(cfg) or {'files': {}}
+    fl = list((lib.get('files') or {}).values())
+    fl.sort(key=lambda x: x.get('uploadedAt') or 0, reverse=True)
+    return {'ok': True, 'files': fl, 'count': len(fl), 'bytes': sum(int(x.get('size') or 0) for x in fl),
+            'updatedAt': lib.get('updatedAt') or 0, 'space': _cloud_space(cfg), 'envId': cfg.get('envId') or ''}
+
+
+def _cloud_job(**kw):
+    CLOUD_JOB.update(kw)
+
+
+def _cloud_collect_rows(ids=None, scope=''):
+    con = connect()
+    try:
+        if scope == 'fav':
+            rows = con.execute('SELECT i.id,i.path,i.name,i.ext,i.media,i.size,i.mtime,i.sha FROM items i '
+                               'JOIN fav f ON f.item_id=i.id ORDER BY f.created_at DESC').fetchall()
+        elif ids:
+            ph = ','.join('?' * len(ids))
+            rows = con.execute('SELECT id,path,name,ext,media,size,mtime,sha FROM items WHERE id IN (%s)' % ph,
+                               list(ids)).fetchall()
+        elif scope == 'recent':
+            rows = con.execute('SELECT id,path,name,ext,media,size,mtime,sha FROM items '
+                               'ORDER BY mtime DESC LIMIT 200').fetchall()
+        else:
+            rows = []
+    finally:
+        con.close()
+    return rows
+
+
+def cloud_start_upload(body):
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    if CLOUD_JOB.get('running'):
+        return {'ok': False, 'msg': '上一批还在上传，等它跑完'}
+    scope = (body.get('scope') or '').strip()
+    _iv = body.get('ids')
+    ids = [int(x) for x in _iv] if isinstance(_iv, list) else parse_ids(_iv or '', 5000)
+    if not scope and not ids:
+        return {'ok': False, 'msg': '先选要上传的素材（或选「收藏」）'}
+    rows = _cloud_collect_rows(ids=ids, scope=scope)
+    if not rows:
+        return {'ok': False, 'msg': '收藏夹是空的，或选中的素材不在索引里'}
+    with CLOUD_LOCK:
+        CLOUD_JOB.update(running=True, phase='uploading', done=0, total=len(rows), ok=0, failed=0,
+                         skipped=0, bytes=0, msg='准备上传…', error='', t0=time.time(), cancel=False)
+    threading.Thread(target=_cloud_upload_worker, args=(cfg, [tuple(r) for r in rows]), daemon=True).start()
+    return {'ok': True, 'msg': '开始上传 %d 项' % len(rows), 'job': dict(CLOUD_JOB)}
+
+
+def _cloud_upload_worker(cfg, rows):
+    total = len(rows)
+    try:
+        lib = _cloud_lib(cfg, force=True)
+        con = connect()
+        dirty = 0
+        for n, (iid, path, name, ext, media, size, mtime, sha) in enumerate(rows, 1):
+            if CLOUD_JOB.get('cancel'):
+                CLOUD_JOB['msg'] = '已停止'
+                break
+            CLOUD_JOB['msg'] = '(%d/%d) %s' % (n, total, name or os.path.basename(path or ''))
+            try:
+                if not path or not os.path.exists(path):
+                    CLOUD_JOB['failed'] += 1
+                    continue
+                size = os.path.getsize(path)
+                if size > CLOUD_MAX_FILE:
+                    CLOUD_JOB['skipped'] += 1
+                    continue
+                if not sha:
+                    sha = sha256_file(path)
+                    try:
+                        con.execute('UPDATE items SET sha=? WHERE id=?', (sha, iid))
+                        con.commit()
+                    except Exception:
+                        pass
+                ent = (lib.get('files') or {}).get(sha)
+                if ent and int(ent.get('size') or 0) == size:
+                    CLOUD_JOB['skipped'] += 1
+                    continue
+                ext2 = (ext or os.path.splitext(path)[1] or '').lower()
+                object_id = 'assetdock/%s/files/%s/%s%s' % (_cloud_space(cfg), sha[:2], sha, ext2)
+                ok, err = _cloud_put_file(cfg, object_id, path)
+                if not ok:
+                    CLOUD_JOB['failed'] += 1
+                    CLOUD_JOB['msg'] = err[:100]
+                    continue
+                tags = [r[0] for r in con.execute(
+                    'SELECT t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=?', (iid,)).fetchall()]
+                fav = 1 if con.execute('SELECT 1 FROM fav WHERE item_id=?', (iid,)).fetchone() else 0
+                cols = [r[0] for r in con.execute(
+                    'SELECT c.name FROM collection_items ci JOIN collections c ON c.id=ci.collection_id '
+                    'WHERE ci.item_id=?', (iid,)).fetchall()]
+                lib.setdefault('files', {})[sha] = {
+                    'sha': sha, 'name': name or os.path.basename(path), 'ext': ext2, 'media': media or '',
+                    'size': size, 'mtime': mtime or 0, 'objectId': object_id, 'path': path,
+                    'tags': tags, 'fav': fav, 'cols': cols,
+                    'uploadedAt': int(time.time()), 'device': cfg.get('deviceName') or ''}
+                CLOUD_JOB['ok'] += 1
+                CLOUD_JOB['bytes'] += size
+                dirty += 1
+                if dirty >= 5:
+                    _cloud_lib_save(cfg, lib)
+                    dirty = 0
+            except Exception as e:
+                CLOUD_JOB['failed'] += 1
+                CLOUD_JOB['msg'] = str(e)[:100]
+            finally:
+                CLOUD_JOB['done'] = n
+        _cloud_lib_save(cfg, lib)
+        con.close()
+        CLOUD_JOB['phase'] = 'done'
+        CLOUD_JOB['msg'] = '上传完成：成功 %d，已存在跳过 %d，失败 %d' % (
+            CLOUD_JOB['ok'], CLOUD_JOB['skipped'], CLOUD_JOB['failed'])
+    except Exception as e:
+        CLOUD_JOB['phase'] = 'error'
+        CLOUD_JOB['error'] = str(e)[:160]
+        CLOUD_JOB['msg'] = '上传失败：' + str(e)[:100]
+    finally:
+        CLOUD_JOB['running'] = False
+
+
+def cloud_download(sha):
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    sha = (sha or '').strip()
+    lib = _cloud_lib(cfg, force=True) or {'files': {}}
+    ent = (lib.get('files') or {}).get(sha)
+    if not ent:
+        return {'ok': False, 'msg': '云空间里没有这个文件'}
+    os.makedirs(CLOUD_DL_DIR, exist_ok=True)
+    target = _unique_target(CLOUD_DL_DIR, ent.get('name') or (sha[:12] + (ent.get('ext') or '')))
+    object_id = ent.get('objectId') or ('assetdock/%s/files/%s/%s%s' % (
+        _cloud_space(cfg), sha[:2], sha, (ent.get('ext') or '').lower()))
+    ok2, err = _cloud_get_to_file(cfg, object_id, target)
+    if not ok2:
+        return {'ok': False, 'msg': err}
+    media = ent.get('media') or media_of(os.path.splitext(target)[1]) or '文件'
+    _index_output(target, media)
+    bump_data()
+    return {'ok': True, 'path': target, 'name': os.path.basename(target), 'msg': '已下载到 ' + target}
+
+
+def cloud_delete(sha):
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    sha = (sha or '').strip()
+    lib = _cloud_lib(cfg, force=True) or {'files': {}}
+    ent = (lib.get('files') or {}).get(sha)
+    if not ent:
+        return {'ok': False, 'msg': '云空间里没有这个文件'}
+    object_id = ent.get('objectId') or ('assetdock/%s/files/%s/%s%s' % (
+        _cloud_space(cfg), sha[:2], sha, (ent.get('ext') or '').lower()))
+    ok2, err = _cloud_delete_objects(cfg, [object_id])
+    if not ok2:
+        return {'ok': False, 'msg': err}
+    lib.get('files', {}).pop(sha, None)
+    ok3, err3 = _cloud_lib_save(cfg, lib)
+    if not ok3:
+        return {'ok': False, 'msg': '云端清单更新失败：' + err3}
+    return {'ok': True, 'msg': '已从云空间删除'}
+
+
+def _meta_collect(con):
+    rows = con.execute(
+        "SELECT i.id,i.sha,i.path,i.name,i.size,i.exported_at,"
+        "(SELECT group_concat(t.name,'|') FROM item_tags it JOIN tags t ON t.id=it.tag_id "
+        "WHERE it.item_id=i.id) tags,"
+        "(SELECT 1 FROM fav f WHERE f.item_id=i.id) fav,"
+        "(SELECT group_concat(c.name,'|') FROM collection_items ci JOIN collections c ON c.id=ci.collection_id "
+        "WHERE ci.item_id=i.id) cols "
+        "FROM items i WHERE i.exported_at>0 OR EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id=i.id) "
+        "OR EXISTS(SELECT 1 FROM fav f WHERE f.item_id=i.id) "
+        "OR EXISTS(SELECT 1 FROM collection_items ci WHERE ci.item_id=i.id)").fetchall()
+    items = []
+    for iid, sha, path, name, size, exported, tags, fav, cols in rows:
+        items.append({'sha': sha or '', 'path': path or '', 'name': name or '', 'size': size or 0,
+                      'tags': [x for x in (tags or '').split('|') if x],
+                      'fav': bool(fav), 'collections': [x for x in (cols or '').split('|') if x],
+                      'exported_at': exported or 0})
+    return items
+
+
+def _meta_apply(con, items):
+    now = int(time.time())
+    added_tags = added_fav = added_cols = 0
+    matched = 0
+    for it in items[:50000]:
+        if not isinstance(it, dict):
+            continue
+        iid = None
+        sha = (it.get('sha') or '').strip()
+        path = (it.get('path') or '').strip()
+        if sha:
+            r = con.execute('SELECT id FROM items WHERE sha=? LIMIT 1', (sha,)).fetchone()
+            if r:
+                iid = r[0]
+        if not iid and path:
+            r = con.execute('SELECT id FROM items WHERE path=? LIMIT 1', (path,)).fetchone()
+            if r:
+                iid = r[0]
+        if not iid:
+            continue
+        matched += 1
+        for tag in (it.get('tags') or []):
+            tag = str(tag).strip()[:24]
+            if not tag:
+                continue
+            con.execute('INSERT OR IGNORE INTO tags(name) VALUES(?)', (tag,))
+            tid = con.execute('SELECT id FROM tags WHERE name=?', (tag,)).fetchone()[0]
+            if con.execute('INSERT OR IGNORE INTO item_tags(item_id,tag_id) VALUES(?,?)',
+                           (iid, tid)).rowcount:
+                added_tags += 1
+        if it.get('fav'):
+            if con.execute('INSERT OR IGNORE INTO fav(item_id,created_at) VALUES(?,?)',
+                           (iid, now)).rowcount:
+                added_fav += 1
+        for cname in (it.get('collections') or []):
+            cname = str(cname).strip()[:40]
+            if not cname:
+                continue
+            con.execute('INSERT OR IGNORE INTO collections(name,created_at,updated_at) VALUES(?,?,?)',
+                        (cname, now, now))
+            cid = con.execute('SELECT id FROM collections WHERE name=?', (cname,)).fetchone()[0]
+            if con.execute('INSERT OR IGNORE INTO collection_items(collection_id,item_id,added_at) VALUES(?,?,?)',
+                           (cid, iid, now)).rowcount:
+                added_cols += 1
+        exported = int(it.get('exported_at') or 0)
+        if exported:
+            con.execute('UPDATE items SET exported_at=MAX(COALESCE(exported_at,0),?) WHERE id=?',
+                        (exported, iid))
+    return {'matched': matched, 'tags': added_tags, 'fav': added_fav, 'collections': added_cols}
+
+
+def _meta_key(it):
+    sha = (it.get('sha') or '').strip()
+    if sha and not sha.startswith('!'):
+        return 's:' + sha
+    return 'p:' + (it.get('path') or '').strip()
+
+
+def _meta_union(a, b):
+    out = {}
+    for it in (a or []) + (b or []):
+        if not isinstance(it, dict):
+            continue
+        k = _meta_key(it)
+        cur = out.get(k)
+        if not cur:
+            out[k] = {'sha': it.get('sha') or '', 'path': it.get('path') or '', 'name': it.get('name') or '',
+                      'size': it.get('size') or 0, 'tags': list(it.get('tags') or []),
+                      'fav': bool(it.get('fav')), 'collections': list(it.get('collections') or []),
+                      'exported_at': int(it.get('exported_at') or 0)}
+            continue
+        for t in (it.get('tags') or []):
+            if t not in cur['tags']:
+                cur['tags'].append(t)
+        for c in (it.get('collections') or []):
+            if c not in cur['collections']:
+                cur['collections'].append(c)
+        cur['fav'] = bool(cur['fav'] or it.get('fav'))
+        cur['exported_at'] = max(cur['exported_at'], int(it.get('exported_at') or 0))
+        if not cur.get('sha') and it.get('sha'):
+            cur['sha'] = it.get('sha')
+        if not cur.get('path') and it.get('path'):
+            cur['path'] = it.get('path')
+    return list(out.values())
+
+
+def cloud_meta_push():
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    con = connect()
+    local = _meta_collect(con)
+    con.close()
+    raw = _cloud_get_bytes(cfg, 'assetdock/%s/meta.json' % _cloud_space(cfg))
+    remote = []
+    if raw:
+        try:
+            remote = (json.loads(raw.decode('utf-8')) or {}).get('items') or []
+        except Exception:
+            remote = []
+    merged = _meta_union(remote, local)
+    doc = {'format': 'assetdock-meta-v1', 'updatedAt': int(time.time()), 'items': merged}
+    ok2, err = _cloud_put_bytes(cfg, 'assetdock/%s/meta.json' % _cloud_space(cfg),
+                                json.dumps(doc, ensure_ascii=False).encode('utf-8'), 'application/json')
+    if not ok2:
+        return {'ok': False, 'msg': '上传元数据失败：' + err}
+    return {'ok': True, 'local': len(local), 'cloud': len(merged),
+            'msg': '已把标签/收藏/集合同步到云空间（本地 %d 条，云端合并后 %d 条）' % (len(local), len(merged))}
+
+
+def cloud_meta_pull():
+    cfg = _cloud_load()
+    ok, msg = _cloud_guard(cfg)
+    if not ok:
+        return {'ok': False, 'msg': msg}
+    raw = _cloud_get_bytes(cfg, 'assetdock/%s/meta.json' % _cloud_space(cfg))
+    if not raw:
+        return {'ok': False, 'msg': '云空间里还没有元数据备份'}
+    try:
+        items = (json.loads(raw.decode('utf-8')) or {}).get('items') or []
+    except Exception:
+        return {'ok': False, 'msg': '云端元数据格式损坏'}
+    con = connect()
+    r = _meta_apply(con, items)
+    con.commit()
+    con.close()
+    bump_data()
+    return {'ok': True, 'msg': '已从云空间合并元数据：匹配 %d 条，新增标签 %d、收藏 %d、集合 %d' % (
+        r['matched'], r['tags'], r['fav'], r['collections']), 'result': r}
+
+
+def cloud_guide(save=False):
+    out = {'ok': True, 'text': CLOUD_GUIDE, 'path': ''}
+    if save:
+        try:
+            os.makedirs(EXPORT_DIR, exist_ok=True)
+            p = os.path.join(EXPORT_DIR, '素材坞云空间_接入说明.txt')
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(CLOUD_GUIDE)
+            out['path'] = p
+        except Exception as e:
+            out['path'] = ''
+            out['msg'] = str(e)[:100]
+    return out
+
+
+# ================= v2.2.5 一键整理 / 清理 / 迁移 =================
+TIDY_JOB = {'running': False, 'phase': 'idle', 'progress': 0, 'msg': '', 'result': None, 'error': '', 'ts': 0}
+TIDY_MIGRATE = {'running': False, 'phase': 'idle', 'done': 0, 'total': 0, 'moved': 0, 'failed': 0,
+                'bytes': 0, 'msg': '', 'error': '', 'batch': '', 't0': 0, 'dest': ''}
+TIDY_LOCK = threading.Lock()
+_TIDY_BROKEN = {'ids': None}
+JUNK_DIRS = [os.path.join(os.path.splitdrive(BASE)[0] + os.sep, 'tmp_watch_probe')]
+
+
+def _tidy_ensure_schema():
+    try:
+        con = connect()
+        con.execute('CREATE TABLE IF NOT EXISTS migrate_log('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT, item_id INTEGER, '
+                    'old_path TEXT, new_path TEXT, ts INTEGER)')
+        con.execute('CREATE INDEX IF NOT EXISTS idx_migrate_log ON migrate_log(batch)')
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+
+def _tidy_scan_work():
+    res = {'ts': 0, 'trash': {}, 'thumbs': {}, 'broken': {}, 'dupes': {}, 'junk': {'dirs': []}}
+    try:
+        TIDY_JOB.update(phase='scan', progress=5, msg='检查待删除箱…', error='')
+        con = connect()
+        now = time.time()
+        rows = con.execute('SELECT id, trash_path, size, deleted_at, expire_at FROM trash').fetchall()
+        listed = set(os.path.normcase(os.path.normpath(r[1])) for r in rows if r[1])
+        exp = [r for r in rows if (r[4] or 0) <= now]
+        trash_files = 0
+        trash_dir_bytes = 0
+        orphan_files = 0
+        orphan_bytes = 0
+        if os.path.isdir(TRASH_DIR):
+            for root, _, files in os.walk(TRASH_DIR):
+                for f in files:
+                    p = os.path.join(root, f)
+                    try:
+                        sz = os.path.getsize(p)
+                    except OSError:
+                        continue
+                    trash_files += 1
+                    trash_dir_bytes += sz
+                    if os.path.normcase(os.path.normpath(p)) not in listed:
+                        orphan_files += 1
+                        orphan_bytes += sz
+        res['trash'] = {'count': len(rows), 'bytes': sum((r[2] or 0) for r in rows),
+                        'expired': len(exp), 'expired_bytes': sum((r[2] or 0) for r in exp),
+                        'dir_files': trash_files, 'dir_bytes': trash_dir_bytes,
+                        'orphan_files': orphan_files, 'orphan_bytes': orphan_bytes}
+        TIDY_JOB.update(progress=20, msg='检查缩略图缓存…')
+        idm = {}
+        for iid, mt in con.execute('SELECT id, mtime FROM items').fetchall():
+            idm[iid] = mt or 0
+        tot = 0
+        tbytes = 0
+        orph = 0
+        obytes = 0
+        if os.path.isdir(THUMB_DIR):
+            for root, _, files in os.walk(THUMB_DIR):
+                for f in files:
+                    tot += 1
+                    p = os.path.join(root, f)
+                    try:
+                        sz = os.path.getsize(p)
+                    except OSError:
+                        sz = 0
+                    tbytes += sz
+                    m = re.match(r'^(\d+)_(\d+)\.(webp|jpg|jpeg|png)$', f)
+                    if not m or int(m.group(1)) not in idm or idm[int(m.group(1))] != int(m.group(2)):
+                        orph += 1
+                        obytes += sz
+        res['thumbs'] = {'total': tot, 'bytes': tbytes, 'orphan': orph, 'orphan_bytes': obytes}
+        TIDY_JOB.update(progress=35, msg='核对索引里的文件…')
+        rows = con.execute('SELECT id, path, size FROM items').fetchall()
+        broken = []
+        bbytes = 0
+        n = len(rows)
+        for k, (iid, path, size) in enumerate(rows):
+            if k % 2000 == 0:
+                TIDY_JOB['progress'] = 35 + int(35 * k / max(1, n))
+            try:
+                if not path or not os.path.exists(path):
+                    broken.append(iid)
+                    bbytes += (size or 0)
+            except OSError:
+                broken.append(iid)
+                bbytes += (size or 0)
+        _TIDY_BROKEN['ids'] = broken
+        res['broken'] = {'count': len(broken), 'bytes': bbytes}
+        TIDY_JOB.update(progress=75, msg='统计完全重复文件…')
+        plan = dup_exact_plan()
+        res['dupes'] = {'groups': plan.get('groups', 0), 'ids': len(plan.get('ids') or []),
+                        'bytes': plan.get('bytes', 0)}
+        for jd in JUNK_DIRS:
+            if os.path.isdir(jd):
+                fc = 0
+                jb = 0
+                for root, _, files in os.walk(jd):
+                    for f in files:
+                        fc += 1
+                        try:
+                            jb += os.path.getsize(os.path.join(root, f))
+                        except OSError:
+                            pass
+                res['junk']['dirs'].append({'path': jd, 'files': fc, 'bytes': jb})
+        con.close()
+        res['ts'] = int(time.time())
+        TIDY_JOB.update(running=False, phase='ready', progress=100, msg='扫描完成', result=res, ts=res['ts'])
+        TIDY_MIGRATE['msg'] = TIDY_MIGRATE.get('msg') or ''
+    except Exception as e:
+        TIDY_JOB.update(running=False, phase='error', error=str(e)[:200], msg='扫描失败：' + str(e)[:120])
+    finally:
+        TIDY_JOB['running'] = False
+        TIDY_JOB['progress'] = 100
+
+
+def start_tidy_scan(force=False):
+    if TIDY_JOB.get('running'):
+        return False
+    if not force and TIDY_JOB.get('result') and time.time() - (TIDY_JOB.get('ts') or 0) < 600:
+        return False
+    TIDY_JOB.update(running=True, phase='scan', progress=2, msg='开始体检…', error='')
+    threading.Thread(target=_tidy_scan_work, daemon=True).start()
+    return True
+
+
+def tidy_clean(actions):
+    actions = set(actions or [])
+    if not actions:
+        return {'ok': False, 'msg': '没有选择要清理的项目'}
+    out = {'ok': True, 'freed': 0, 'actions': {}, 'msg': ''}
+    try:
+        _tidy_ensure_schema()
+        con = connect()
+        now = time.time()
+        if 'trash' in actions:
+            rows = con.execute('SELECT id, trash_path, expire_at, size FROM trash').fetchall()
+            listed = set(os.path.normcase(os.path.normpath(r[1])) for r in rows if r[1])
+            removed = 0
+            freed = 0
+            for tid, tp, expire, size in rows:
+                if (expire or 0) <= now and tp and os.path.exists(tp):
+                    try:
+                        sz = os.path.getsize(tp)
+                        os.remove(tp)
+                        removed += 1
+                        freed += sz
+                    except OSError:
+                        pass
+            con.execute('DELETE FROM trash WHERE expire_at <= ?', (int(now),))
+            orph = 0
+            if os.path.isdir(TRASH_DIR):
+                for root, _, files in os.walk(TRASH_DIR):
+                    for f in files:
+                        p = os.path.join(root, f)
+                        if os.path.normcase(os.path.normpath(p)) not in listed:
+                            try:
+                                sz = os.path.getsize(p)
+                                os.remove(p)
+                                orph += 1
+                                freed += sz
+                            except OSError:
+                                pass
+                for root, dirs, files in os.walk(TRASH_DIR, topdown=False):
+                    if os.path.normcase(root) != os.path.normcase(TRASH_DIR) and not os.listdir(root):
+                        try:
+                            os.rmdir(root)
+                        except OSError:
+                            pass
+            out['actions']['trash'] = {'expired_removed': removed, 'orphan_removed': orph, 'freed': freed}
+            out['freed'] += freed
+        if 'thumbs' in actions:
+            idm = {}
+            for iid, mt in con.execute('SELECT id, mtime FROM items').fetchall():
+                idm[iid] = mt or 0
+            removed = 0
+            freed = 0
+            if os.path.isdir(THUMB_DIR):
+                for root, _, files in os.walk(THUMB_DIR):
+                    for f in files:
+                        m = re.match(r'^(\d+)_(\d+)\.(webp|jpg|jpeg|png)$', f)
+                        if not m:
+                            continue
+                        iid = int(m.group(1))
+                        if iid in idm and idm[iid] == int(m.group(2)):
+                            continue
+                        p = os.path.join(root, f)
+                        try:
+                            sz = os.path.getsize(p)
+                            os.remove(p)
+                            removed += 1
+                            freed += sz
+                        except OSError:
+                            pass
+            out['actions']['thumbs'] = {'removed': removed, 'freed': freed}
+            out['freed'] += freed
+        if 'broken' in actions:
+            ids = _TIDY_BROKEN.get('ids')
+            if ids is None:
+                rows = con.execute('SELECT id, path FROM items').fetchall()
+                ids = [iid for iid, path in rows if not path or not os.path.exists(path)]
+            removed = 0
+            for i in range(0, len(ids), 400):
+                chunk = ids[i:i + 400]
+                ph = ','.join('?' * len(chunk))
+                con.execute('DELETE FROM items WHERE id IN (%s)' % ph, chunk)
+                con.execute('DELETE FROM item_tags WHERE item_id IN (%s)' % ph, chunk)
+                con.execute('DELETE FROM fav WHERE item_id IN (%s)' % ph, chunk)
+                con.execute('DELETE FROM collection_items WHERE item_id IN (%s)' % ph, chunk)
+                removed += len(chunk)
+            _TIDY_BROKEN['ids'] = []
+            out['actions']['broken'] = {'removed': removed}
+        if 'dupes' in actions:
+            plan = dup_exact_plan()
+            batch = 'tidy_' + time.strftime('%Y%m%d_%H%M%S', time.localtime(now)) + '_' + uuid.uuid4().hex[:6]
+            moved = 0
+            freed = 0
+            for iid in (plan.get('ids') or []):
+                r = trash_one(con, iid, batch, now)
+                if r.get('ok'):
+                    moved += 1
+                    freed += r.get('size') or 0
+            out['actions']['dupes'] = {'moved': moved, 'freed': freed, 'batch': batch}
+            out['freed'] += freed
+        if 'junk' in actions:
+            removed_dirs = []
+            freed = 0
+            for jd in JUNK_DIRS:
+                if not os.path.isdir(jd):
+                    continue
+                for root, _, files in os.walk(jd):
+                    for f in files:
+                        try:
+                            freed += os.path.getsize(os.path.join(root, f))
+                        except OSError:
+                            pass
+                try:
+                    shutil.rmtree(jd, ignore_errors=True)
+                    removed_dirs.append(jd)
+                except Exception:
+                    pass
+                con.execute('DELETE FROM items WHERE path LIKE ?', (jd + os.sep + '%',))
+            out['actions']['junk'] = {'removed': removed_dirs, 'freed': freed}
+            out['freed'] += freed
+        con.commit()
+        con.close()
+        bump_data()
+        TIDY_JOB['result'] = None
+        TIDY_JOB['ts'] = 0
+        out['msg'] = '清理完成，释放 %.1f MB' % (out['freed'] / 1048576.0)
+    except Exception as e:
+        out = {'ok': False, 'msg': '清理失败：' + str(e)[:160]}
+    return out
+
+
+def _tidy_scope_rows(d):
+    scope = (d.get('scope') or 'all').strip()
+    value = (d.get('value') or '').strip()
+    con = connect()
+    try:
+        if scope == 'ids':
+            _iv = d.get('ids')
+            ids = [int(x) for x in _iv] if isinstance(_iv, list) else parse_ids(_iv or '', 5000)
+            if not ids:
+                return []
+            ph = ','.join('?' * len(ids))
+            return con.execute('SELECT id, path, name, ext, media, size FROM items WHERE id IN (%s)' % ph,
+                               ids).fetchall()
+        if scope == 'disk':
+            if not value:
+                return []
+            return con.execute('SELECT id, path, name, ext, media, size FROM items WHERE path LIKE ?',
+                               (value.rstrip(':\\/') + ':\\%',)).fetchall()
+        if scope == 'fav':
+            return con.execute('SELECT i.id, i.path, i.name, i.ext, i.media, i.size FROM items i JOIN fav f ON f.item_id=i.id').fetchall()
+        if scope == 'cat':
+            if not value:
+                return []
+            return con.execute('SELECT id, path, name, ext, media, size FROM items WHERE cat=?', (value,)).fetchall()
+        return con.execute('SELECT id, path, name, ext, media, size FROM items').fetchall()
+    finally:
+        con.close()
+
+
+def _tidy_target_path(dest, path, flatten, cat):
+    if flatten:
+        return os.path.join(dest, _safe_seg(cat or '其他'), os.path.basename(path))
+    drive, rest = os.path.splitdrive(path)
+    d = re.sub(r'[^A-Za-z0-9]', '', drive) or 'disk'
+    return os.path.join(dest, d, rest.lstrip('\\/'))
+
+
+def tidy_migrate_plan(d):
+    dest = (d.get('dest') or '').strip().strip('"')
+    if not dest or not os.path.isabs(dest):
+        return {'ok': False, 'msg': '目标目录要填完整路径，例如 E:\\素材库'}
+    rows = _tidy_scope_rows(d)
+    flatten = bool(d.get('flatten'))
+    dnc = os.path.normcase(os.path.normpath(dest))
+    todo = []
+    total_bytes = 0
+    for iid, path, name, ext, media, size in rows:
+        if not path:
+            continue
+        if os.path.normcase(os.path.normpath(path)).startswith(dnc + os.sep):
+            continue
+        todo.append((iid, path, name, ext, media, size))
+        total_bytes += size or 0
+    sample = []
+    for iid, path, name, ext, media, size in todo[:12]:
+        sample.append({'name': name, 'from': path,
+                       'to': _tidy_target_path(dest, path, flatten, '')})
+    return {'ok': True, 'count': len(todo), 'bytes': total_bytes, 'sample': sample, 'dest': dest}
+
+
+def tidy_migrate_start(d):
+    dest = (d.get('dest') or '').strip().strip('"')
+    if not dest or not os.path.isabs(dest):
+        return {'ok': False, 'msg': '目标目录要填完整路径，例如 E:\\素材库'}
+    if TIDY_MIGRATE.get('running'):
+        return {'ok': False, 'msg': '上一次迁移还在进行中'}
+    rows = _tidy_scope_rows(d)
+    flatten = bool(d.get('flatten'))
+    dnc = os.path.normcase(os.path.normpath(dest))
+    todo = [r for r in rows if r[1] and not os.path.normcase(os.path.normpath(r[1])).startswith(dnc + os.sep)]
+    if not todo:
+        return {'ok': False, 'msg': '范围内没有可迁移的文件（可能都已经在目标目录里）'}
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        return {'ok': False, 'msg': '无法创建目标目录：' + str(e)[:80]}
+    _tidy_ensure_schema()
+    batch = time.strftime('%Y%m%d_%H%M%S', time.localtime()) + '_' + uuid.uuid4().hex[:6]
+    TIDY_MIGRATE.update(running=True, phase='migrating', done=0, total=len(todo), moved=0, failed=0,
+                        bytes=0, msg='准备迁移…', error='', batch=batch, t0=time.time(), dest=dest)
+    threading.Thread(target=_tidy_migrate_worker,
+                     args=(None, [tuple(r) for r in todo], dest, flatten, batch), daemon=True).start()
+    return {'ok': True, 'msg': '开始迁移 %d 项' % len(todo), 'job': dict(TIDY_MIGRATE)}
+
+
+
+def _tidy_migrate_worker(_unused, rows, dest, flatten, batch):
+    total = len(rows)
+    con = connect()
+    manifest = []
+    try:
+        for n, (iid, path, name, ext, media, size) in enumerate(rows, 1):
+            TIDY_MIGRATE['msg'] = '(%d/%d) %s' % (n, total, name or '')
+            try:
+                if not os.path.exists(path):
+                    TIDY_MIGRATE['failed'] += 1
+                    continue
+                target = _tidy_target_path(dest, path, flatten, guess_cat(path, media))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if os.path.exists(target):
+                    target = _unique_target(os.path.dirname(target), os.path.basename(target))
+                sz = os.path.getsize(path)
+                shutil.move(path, target)
+                st = os.stat(target)
+                media2 = media_of(os.path.splitext(target)[1])
+                con.execute('UPDATE items SET path=?,name=?,size=?,mtime=?,loc=?,cat=?,sub=? WHERE id=?',
+                            (target, os.path.basename(target), st.st_size, int(st.st_mtime), location_of(target),
+                             guess_cat(target, media2), sub_of(target, media2), iid))
+                con.execute('INSERT INTO migrate_log(batch,item_id,old_path,new_path,ts) VALUES(?,?,?,?,?)',
+                            (batch, iid, path, target, int(time.time())))
+                manifest.append({'id': iid, 'old': path, 'new': target, 'bytes': sz})
+                TIDY_MIGRATE['moved'] += 1
+                TIDY_MIGRATE['bytes'] += sz
+                if n % 200 == 0:
+                    con.commit()
+            except Exception:
+                TIDY_MIGRATE['failed'] += 1
+            finally:
+                TIDY_MIGRATE['done'] = n
+        con.commit()
+        try:
+            os.makedirs(EXPORT_DIR, exist_ok=True)
+            mf = os.path.join(EXPORT_DIR, '迁移清单_%s.json' % batch)
+            with open(mf, 'w', encoding='utf-8') as f:
+                json.dump({'batch': batch, 'dest': dest, 'ts': int(time.time()), 'files': manifest}, f,
+                          ensure_ascii=False, indent=1)
+            TIDY_MIGRATE['manifest'] = mf
+        except Exception:
+            pass
+        bump_data()
+        TIDY_MIGRATE['phase'] = 'done'
+        TIDY_MIGRATE['msg'] = '迁移完成：%d 项，%.1f MB，失败 %d' % (
+            TIDY_MIGRATE['moved'], TIDY_MIGRATE['bytes'] / 1048576.0, TIDY_MIGRATE['failed'])
+        TIDY_JOB['result'] = None
+        TIDY_JOB['ts'] = 0
+    except Exception as e:
+        TIDY_MIGRATE['phase'] = 'error'
+        TIDY_MIGRATE['error'] = str(e)[:160]
+        TIDY_MIGRATE['msg'] = '迁移失败：' + str(e)[:100]
+    finally:
+        con.close()
+        TIDY_MIGRATE['running'] = False
+
+
+def tidy_migrate_undo():
+    _tidy_ensure_schema()
+    con = connect()
+    b = con.execute('SELECT batch FROM migrate_log ORDER BY id DESC LIMIT 1').fetchone()
+    if not b:
+        con.close()
+        return {'ok': False, 'msg': '没有可撤销的迁移记录'}
+    batch = b[0]
+    rows = con.execute('SELECT item_id, old_path, new_path FROM migrate_log WHERE batch=?', (batch,)).fetchall()
+    back = 0
+    failed = 0
+    for iid, old_path, new_path in rows:
+        try:
+            if not new_path or not os.path.exists(new_path):
+                failed += 1
+                continue
+            os.makedirs(os.path.dirname(old_path), exist_ok=True)
+            target = old_path if not os.path.exists(old_path) else _unique_target(os.path.dirname(old_path),
+                                                                                  os.path.basename(old_path))
+            shutil.move(new_path, target)
+            st = os.stat(target)
+            media = media_of(os.path.splitext(target)[1])
+            con.execute('UPDATE items SET path=?,name=?,size=?,mtime=?,loc=?,cat=?,sub=? WHERE id=?',
+                        (target, os.path.basename(target), st.st_size, int(st.st_mtime), location_of(target),
+                         guess_cat(target, media), sub_of(target, media), iid))
+            con.execute('DELETE FROM migrate_log WHERE batch=? AND item_id=?', (batch, iid))
+            back += 1
+        except Exception:
+            failed += 1
+    con.commit()
+    con.close()
+    bump_data()
+    return {'ok': True, 'restored': back, 'failed': failed,
+            'msg': '已撤销迁移：移回 %d 项，失败 %d' % (back, failed)}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'MediaLib'
 
@@ -5811,6 +6976,57 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/watch':
             self._json(watch_status())
             return
+
+        # v2.2.5 云空间
+        if p == '/api/cloud/status':
+            self._json(cloud_status()); return
+        if p == '/api/cloud/setup':
+            d = self._json_body or {}
+            env_id = d.get('envId') if d.get('envId') is not None else (q.get('envId') or [''])[0]
+            api_key = d.get('apiKey') if d.get('apiKey') is not None else (q.get('apiKey') or [''])[0]
+            r = cloud_setup(env_id, api_key)
+            self._json(r, 200 if r.get('ok') else 400); return
+        if p == '/api/cloud/library':
+            self._json(cloud_library()); return
+        if p == '/api/cloud/upload':
+            self._json(cloud_start_upload(self._json_body or {})); return
+        if p == '/api/cloud/stop':
+            CLOUD_JOB['cancel'] = True
+            self._json({'ok': True, 'msg': '已请求停止'}); return
+        if p == '/api/cloud/download':
+            d = self._json_body or {}
+            self._json(cloud_download(d.get('sha') or (q.get('sha') or [''])[0])); return
+        if p == '/api/cloud/delete':
+            d = self._json_body or {}
+            self._json(cloud_delete(d.get('sha') or (q.get('sha') or [''])[0])); return
+        if p == '/api/cloud/meta/push':
+            self._json(cloud_meta_push()); return
+        if p == '/api/cloud/meta/pull':
+            self._json(cloud_meta_pull()); return
+        if p == '/api/cloud/device':
+            d = self._json_body or {}
+            self._json(cloud_device_action(d.get('action') or (q.get('action') or [''])[0],
+                                           d.get('id') or (q.get('id') or [''])[0])); return
+        if p == '/api/cloud/guide':
+            self._json(cloud_guide(save=(q.get('save') or ['0'])[0] == '1')); return
+        # v2.2.5 一键整理 / 清理 / 迁移
+        if p == '/api/tidy/scan':
+            start_tidy_scan(force=(q.get('force') or ['0'])[0] == '1')
+            self._json({'ok': True, 'job': dict(TIDY_JOB)}); return
+        if p == '/api/tidy/status':
+            self._json({'ok': True, 'job': dict(TIDY_JOB), 'migrate': dict(TIDY_MIGRATE)}); return
+        if p == '/api/tidy/clean':
+            _acts = (self._json_body or {}).get('actions')
+            if _acts is None:
+                _acts = [x for x in (q.get('actions') or [''])[0].split(',') if x]
+            self._json(tidy_clean(_acts)); return
+        if p == '/api/tidy/migrate/plan':
+            self._json(tidy_migrate_plan(self._json_body or {})); return
+        if p == '/api/tidy/migrate':
+            r = tidy_migrate_start(self._json_body or {})
+            self._json(r, 200 if r.get('ok') else 400); return
+        if p == '/api/tidy/migrate/undo':
+            self._json(tidy_migrate_undo()); return
 
         if p == '/api/facets':
             self.api_facets(q)

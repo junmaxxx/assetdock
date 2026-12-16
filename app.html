@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.4 · 相册</title>
+<title>素材坞 2.2.5 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -13,7 +13,7 @@
     --grad:linear-gradient(135deg,#8b6cff 0%,#4bd1c4 100%);
   }
   *{box-sizing:border-box}
-  html,body{height:100%}
+  html{height:100%}body{min-height:100%;height:auto}
   body{margin:0;background:
       radial-gradient(1200px 500px at 12% -8%,rgba(139,108,255,.16),transparent 70%),
       radial-gradient(900px 420px at 92% -6%,rgba(75,209,196,.12),transparent 70%),
@@ -24,9 +24,9 @@
   ::-webkit-scrollbar-thumb:hover{background:#333d51}
   ::-webkit-scrollbar-track{background:transparent}
 
-  header{position:sticky;top:0;z-index:20;padding:14px 26px 10px;
-    background:linear-gradient(180deg,rgba(10,12,17,.96) 60%,rgba(10,12,17,.72));
-    backdrop-filter:blur(14px);border-bottom:1px solid rgba(49,58,76,.45)}
+  header{position:sticky;top:0;z-index:20;padding:12px 26px 10px;
+    background:linear-gradient(180deg,rgba(10,12,17,.97) 60%,rgba(10,12,17,.86));
+    backdrop-filter:blur(14px);border-bottom:1px solid rgba(49,58,76,.45);transition:padding .18s}
   .top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
   .brand{display:flex;align-items:center;gap:11px;margin-right:4px}
   .logo{width:34px;height:34px;border-radius:11px;background:var(--panel2);display:grid;
@@ -461,6 +461,34 @@
   #topbtn.on{opacity:1;transform:none;pointer-events:auto}
   #topbtn:hover{border-color:var(--acc);background:rgba(139,108,255,.18);color:#fff}
   #topbtn:active{transform:scale(.94)}  .isempty{padding:14px 10px;text-align:center;color:#7f879a;font-size:12px}
+/* v2.2.5 抽屉式筛选 + 云空间 + 整理面板 */
+  body.scrolled header{padding:6px 26px 6px}
+  body.scrolled .tagline{display:none}
+  body.scrolled h1{font-size:15px}
+  body.scrolled .stats{display:none}
+  body.scrolled .logo{width:28px;height:28px;padding:4px}
+  .fdrawer{position:fixed;left:0;right:0;top:var(--hdrh,70px);z-index:19;display:none;
+    max-height:min(70vh,560px);overflow:auto;padding:10px 26px 14px;
+    background:rgba(13,16,23,.985);border-bottom:1px solid rgba(62,72,94,.75);
+    box-shadow:0 18px 40px rgba(0,0,0,.45);backdrop-filter:blur(12px)}
+  .fdrawer.on{display:block}
+  .fdrawer .bar{margin-top:6px}
+  .fdrawer .bar:first-child{margin-top:0}
+  #filterbtn{display:inline-flex;align-items:center;gap:6px}
+  #filterbtn.on{border-color:var(--acc);color:#fff;background:rgba(139,108,255,.16)}
+  #fcount{background:var(--acc);color:#fff;border-radius:999px;min-width:16px;height:16px;padding:0 4px;
+    font-size:10px;line-height:16px;text-align:center;display:none}
+  #fcount.on{display:inline-block}
+  .cllist{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 10px;background:rgba(16,20,28,.6)}
+  .clrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed rgba(60,70,92,.45);font-size:12.5px}
+  .clrow:last-child{border-bottom:0}
+  .clbtn{padding:3px 9px;font-size:11.5px;border-radius:8px}
+  .tdres{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+  .tdrow{display:flex;align-items:flex-start;gap:9px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:rgba(20,24,33,.6);font-size:12.5px;cursor:pointer}
+  .tdrow:hover{border-color:var(--line2)}
+  .tdrow input{margin-top:3px}
+  #cloudpanel code,#tidypanel code{background:rgba(255,255,255,.06);padding:1px 6px;border-radius:6px;font-size:11.5px;color:#cfd6e6}
+  #clguidebox{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:rgba(16,20,28,.6);margin-bottom:8px}
 </style>
 </head>
 <body>
@@ -468,7 +496,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.4</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.5</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -489,14 +517,17 @@
     </select>
     <button class="ghost" id="selmode">批量选择</button>
     <button class="ghost" id="reset">重置</button>
+    <button class="ghost" id="filterbtn" title="展开/收起筛选标签（跟随滚动常驻顶部）">筛选 <span id="fcount">0</span></button>
     <button class="ghost" id="toolsbtn">工具</button>
     <button class="ghost" id="updbtn" style="display:none"></button>
   </div>
+</header>
+<div class="fdrawer" id="fdrawer">
   <div class="bar" id="chips"></div>
   <div class="bar" id="diskchips" style="display:none"></div>
   <div class="bar subs" id="subchips" style="display:none"></div>
   <div class="bar tags" id="tagchips" style="display:none"></div>
-</header>
+</div>
 
 <main>
   <div class="collwrap" id="collwrap">
@@ -521,7 +552,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.4 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.5 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -616,6 +647,8 @@
       <button class="tool" id="open-content"><span class="ti">⌕</span><span><b>内容索引</b><em>OCR 截图、PDF 正文</em></span></button>
       <button class="tool" id="open-convert"><span class="ti">⇄</span><span><b>格式转换</b><em>PPT / PDF / 图片 互转</em></span></button>
       <button class="tool" id="open-wm"><span class="ti">✎</span><span><b>一键去水印</b><em>自动识别文字/角标，本地补背景</em></span></button>
+      <button class="tool" id="open-tidy"><span class="ti">🧹</span><span><b>一键整理 · 清理 · 迁移</b><em>体检 · 清理缓存/重复 · 迁移素材到别的盘</em></span></button>
+      <button class="tool" id="open-cloud"><span class="ti">☁</span><span><b>云空间</b><em>备份到自己的腾讯云端 · 多设备授权</em></span></button>
     </div>
     <div class="toolsec" id="contentsec">
       <div class="tsh">内容索引 <span id="ocrstat" class="mini"></span></div>
@@ -654,6 +687,92 @@
   </div>
 </div>
 
+<!-- v2.2.5 整理 / 云空间 -->
+<div id="tidypanel" class="panel">
+  <div class="pbox wide">
+    <div class="phead"><b>🧹 一键整理 · 清理 · 迁移</b><span class="mini" id="tdhead">先体检，再决定清理什么</span><button class="pclose" data-close="tidypanel">✕</button></div>
+    <div class="trow">
+      <button class="ghost" id="tdscan">开始体检</button>
+      <span class="mini" id="tdsum">点「开始体检」检查待删除箱、失效缩略图、失效索引、重复文件和临时目录。</span>
+    </div>
+    <div class="prog"><i id="tdbar"></i></div>
+    <div id="tdres" class="tdres"></div>
+    <div class="trow">
+      <button class="ghost" id="tdclean">清理勾选项目</button>
+      <button class="ghost" id="tdundo">撤销上次迁移</button>
+    </div>
+    <div class="mini" id="tdmsg"></div>
+    <div class="toolsec">
+      <div class="tsh">迁移素材到另一个盘 / 目录（移动文件并更新索引，可撤销）</div>
+      <div class="trow">
+        <select class="sel" id="tdscope">
+          <option value="all">全部素材</option>
+          <option value="disk">指定盘</option>
+          <option value="cat">指定类型</option>
+          <option value="fav">收藏夹</option>
+          <option value="ids">当前选中项</option>
+        </select>
+        <input class="sel" id="tdval" placeholder="盘符（如 D:）或类型名（图片/视频/音频/文档）" style="min-width:240px">
+        <label class="mini"><input type="checkbox" id="tdflat"> 平铺到目标目录（按类型分文件夹）</label>
+      </div>
+      <div class="trow">
+        <input class="sel" id="tddest" placeholder="目标目录，例如 E:\素材库" style="min-width:300px;flex:1">
+        <button class="ghost" id="tdplan">预览</button>
+        <button class="ghost" id="tdgo">开始迁移</button>
+      </div>
+      <div class="mini" id="tdplanbox"></div>
+      <div class="prog"><i id="tdmbar"></i></div>
+      <div class="mini" id="tdmmsg"></div>
+    </div>
+  </div>
+</div>
+
+<div id="cloudpanel" class="panel">
+  <div class="pbox wide">
+    <div class="phead"><b>☁ 云空间</b><span class="mini" id="clhead">腾讯云开发 CloudBase · 个人云存储</span><button class="pclose" data-close="cloudpanel">✕</button></div>
+    <div class="toolsec" style="border-top:0;margin-top:0;padding-top:0">
+      <div class="mini" id="clstat">正在读取云空间状态…</div>
+      <div class="trow">
+        <button class="ghost" id="clrefresh">刷新状态</button>
+        <button class="ghost" id="clupload-sel">上传选中素材</button>
+        <button class="ghost" id="clupload-fav">上传收藏</button>
+        <button class="ghost" id="clstop">停止上传</button>
+      </div>
+      <div class="prog"><i id="clbar"></i></div>
+      <div class="mini" id="clmsg"></div>
+      <div class="trow">
+        <button class="ghost" id="clmeta-push">备份标签/收藏到云</button>
+        <button class="ghost" id="clmeta-pull">从云恢复元数据</button>
+      </div>
+      <div class="mini" id="clmetamsg"></div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">接入我的云空间（环境 ID + API Key）</div>
+      <div class="trow">
+        <input class="sel" id="clenv" placeholder="环境 ID，例如 xxx-xxxxxxxx" style="min-width:250px;flex:1">
+        <input class="sel" id="clkey" type="password" placeholder="API Key（只保存在本机）" style="min-width:250px;flex:1">
+        <button class="ghost" id="clsetup">测试并启用</button>
+      </div>
+      <div class="mini" id="clsetupmsg">配置只写在本机 00_索引\云空间配置.json，不会发给别人。第一次接入的设备自动成为拥有者设备；新设备需在拥有者设备上批准。</div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">云素材 <span class="mini" id="cllibstat"></span></div>
+      <div class="cllist" id="cllist"></div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">我的设备 <span class="mini" id="cldevstat"></span></div>
+      <div class="cllist" id="cldev"></div>
+    </div>
+    <div class="toolsec">
+      <div class="tsh">给别人用：搭一个他自己的云空间</div>
+      <div class="mini" id="clguidebox">每个人用他自己的腾讯云账号建一个自己的 CloudBase 环境（免费个人版即可），各用各的环境 ID + API Key 接入素材坞，数据互不可见。本机只读写自己的环境，不会也不能访问别人的云空间。</div>
+      <div class="trow">
+        <button class="ghost" id="clguide">展开完整接入说明</button>
+        <button class="ghost" id="clguidesave">保存接入说明到 _导出</button>
+      </div>
+    </div>
+  </div>
+</div>&#10;
 <!-- 资源搜索 -->
 <div id="discoverpanel" class="panel">
   <div class="pbox full">
@@ -3054,6 +3173,296 @@ setTimeout(() => checkUpdate(false), 2500);
     } catch (e) {}
   }
 })();
+/* ================= v2.2.5 抽屉式筛选标签栏 ================= */
+(function(){
+  const header = document.querySelector('header');
+  const drawer = document.getElementById('fdrawer');
+  const fbtn = document.getElementById('filterbtn');
+  const fcnt = document.getElementById('fcount');
+  function syncH(){ if (header) document.documentElement.style.setProperty('--hdrh', Math.round(header.getBoundingClientRect().height) + 'px'); }
+  function syncScrolled(){ const sc = window.scrollY > 30; if (document.body.classList.contains('scrolled') !== sc) document.body.classList.toggle('scrolled', sc); syncH(); }
+  function fToggle(force){
+    const on = force == null ? !drawer.classList.contains('on') : !!force;
+    drawer.classList.toggle('on', on);
+    fbtn.classList.toggle('on', on);
+  }
+  fbtn.addEventListener('click', e => { e.stopPropagation(); fToggle(); });
+  drawer.addEventListener('click', e => e.stopPropagation());
+  document.addEventListener('click', e => { if (drawer.classList.contains('on') && !drawer.contains(e.target) && !fbtn.contains(e.target)) fToggle(false); });
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') fToggle(false); });
+  window.addEventListener('scroll', syncScrolled, {passive:true});
+  window.addEventListener('resize', syncH);
+  if (window.ResizeObserver) { try { new ResizeObserver(syncH).observe(header); } catch(e){} }
+  function fCount(){
+    let n = 0;
+    if (S.type && S.type !== '全部') n++;
+    if (S.cat && S.cat !== '全部') n++;
+    if (S.loc && S.loc !== '全部') n++;
+    if (S.disk) n++;
+    if (S.sub) n++;
+    if (S.ext) n++;
+    if (S.recent) n++;
+    if (S.tag) n++;
+    if (S.fav) n++;
+    if (S.orient) n++;
+    if (S.alpha) n++;
+    if (S.color) n++;
+    if (S.durmax) n++;
+    if (S.collection) n++;
+    if (S.q) n++;
+    return n;
+  }
+  function syncCount(){ const n = fCount(); fcnt.textContent = n; fcnt.classList.toggle('on', n > 0); }
+  const _rc = refreshChips;
+  refreshChips = function(){ _rc.apply(this, arguments); syncCount(); };
+  const rb = document.getElementById('reset');
+  if (rb) rb.addEventListener('click', () => setTimeout(() => { syncCount(); fToggle(false); }, 0));
+  setInterval(syncCount, 1500);
+  syncScrolled(); syncCount();
+})();
+
+/* ================= v2.2.5 云空间 / 整理 公共请求 ================= */
+async function ccGet(p){ try { return await fetch(p, {cache:'no-store'}).then(r => r.json()); } catch(e){ return {ok:false, msg:'连接服务失败'}; } }
+async function ccPost(p, body){ try { return await fetch(p, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})}).then(r => r.json()); } catch(e){ return {ok:false, msg:'连接服务失败'}; } }
+
+/* ================= v2.2.5 云空间 ================= */
+const CL = {status: null, timer: null, lib: []};
+function clRender(st){
+  CL.status = st;
+  const card = document.getElementById('clstat');
+  if (!st.configured) {
+    card.innerHTML = '<b style="color:#ffb17a">还没接入云空间</b>　填下面的环境 ID 和 API Key 后点「测试并启用」。';
+  } else {
+    const role = st.isOwner ? '拥有者设备' : (st.approved ? '已授权设备' : '等待批准');
+    card.innerHTML = '<b style="color:#7fe6d8">已连接</b>　环境 <code>' + esc(st.envId) + '</code> · 空间 <code>' + esc(st.space) +
+      '</code> · 本机 <b>' + esc(st.deviceName) + '</b>（' + role + '）<br>云端已存 <b>' + num(st.library.count) + '</b> 个文件 · ' + kb(st.library.bytes) +
+      (st.pending ? ' · <span style="color:#ffb17a">' + st.pending + ' 台设备等待批准</span>' : '') +
+      (st.msg && st.msg !== '已连接' ? '<br><span style="color:#ffb17a">' + esc(st.msg) + '</span>' : '');
+  }
+  const j = st.job || {};
+  if (j.running) {
+    document.getElementById('clbar').style.width = (j.total ? Math.round(j.done * 100 / j.total) : 0) + '%';
+    document.getElementById('clmsg').textContent = j.msg || '';
+    if (!CL.timer) CL.timer = setInterval(clPoll, 1200);
+  } else {
+    if (CL.timer) { clearInterval(CL.timer); CL.timer = null; }
+    if (j.phase === 'done' || j.phase === 'error') { document.getElementById('clbar').style.width = '100%'; document.getElementById('clmsg').textContent = j.msg || ''; }
+    else document.getElementById('clbar').style.width = '0';
+  }
+  const dv = document.getElementById('cldev');
+  const devs = st.devices || [];
+  document.getElementById('cldevstat').textContent = st.configured && devs.length ? (devs.length + ' 台 · 只有批准过的设备能读写') : '';
+  if (!st.configured) dv.innerHTML = '<div class="mini">接入后这里会显示能读写你云空间的设备。</div>';
+  else dv.innerHTML = devs.map(d => {
+    const tag = d.role === 'owner' ? '拥有者' : (d.status === 'approved' ? '已批准' : '待批准');
+    const col = d.status === 'approved' ? '#7fe6d8' : '#ffb17a';
+    let act = '';
+    if (st.isOwner && d.role !== 'owner') {
+      if (d.status !== 'approved') act += ' <button class="ghost clbtn" data-dev="approve" data-id="' + esc(d.id) + '">批准</button>';
+      act += ' <button class="ghost clbtn" data-dev="remove" data-id="' + esc(d.id) + '">移除</button>';
+    }
+    return '<div class="clrow"><span><b>' + esc(d.name || d.id) + '</b>' + (d.me ? ' <span class="mini">（本机）</span>' : '') +
+      ' <span style="color:' + col + ';font-size:11px">' + tag + '</span></span>' + (act ? '<span style="white-space:nowrap">' + act + '</span>' : '') + '</div>';
+  }).join('');
+  dv.querySelectorAll('.clbtn').forEach(b => b.onclick = async () => {
+    const r = await ccPost('/api/cloud/device', {action: b.dataset.dev, id: b.dataset.id});
+    toast(r.msg || (r.ok ? '已处理' : '失败'));
+    if (r.status) clRender(r.status); else clLoad();
+  });
+}
+async function clPoll(){
+  const r = await ccGet('/api/cloud/status');
+  if (r && r.ok) clRender(r);
+  if (r && r.job && !r.job.running) clLoadLib();
+}
+async function clLoadLib(){
+  const r = await ccGet('/api/cloud/library');
+  const box = document.getElementById('cllist');
+  if (!r.ok) { box.innerHTML = '<div class="mini">' + esc(r.msg || '读取失败') + '</div>'; document.getElementById('cllibstat').textContent = ''; return; }
+  CL.lib = r.files || [];
+  document.getElementById('cllibstat').textContent = r.count ? (r.count + ' 个 · ' + kb(r.bytes)) : '（空）';
+  if (!r.count) { box.innerHTML = '<div class="mini">云端还没有素材。选中素材后点「上传选中素材」，或把喜欢的点收藏后点「上传收藏」。</div>'; return; }
+  box.innerHTML = r.files.slice(0, 300).map(f => {
+    const icon = f.media === '图片' ? '🖼' : f.media === '视频' ? '🎬' : f.media === '音频' ? '🎵' : '📄';
+    return '<div class="clrow"><span>' + icon + ' <b>' + esc(f.name || '') + '</b> <span class="mini">' + kb(f.size || 0) +
+      ' · ' + esc(f.device || '') + '</span></span><span style="white-space:nowrap"><button class="ghost clbtn cl-dl" data-sha="' + esc(f.sha) + '">下载</button> ' +
+      '<button class="ghost clbtn cl-del" data-sha="' + esc(f.sha) + '">删除</button></span></div>';
+  }).join('');
+  box.querySelectorAll('.cl-dl').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = '下载中…';
+    const x = await ccPost('/api/cloud/download', {sha: b.dataset.sha});
+    b.disabled = false; b.textContent = '下载';
+    toast(x.msg || (x.ok ? '已下载' : '失败'));
+  });
+  box.querySelectorAll('.cl-del').forEach(b => b.onclick = async () => {
+    if (!confirm('从云空间删除这个文件？（本地文件不受影响）')) return;
+    const x = await ccPost('/api/cloud/delete', {sha: b.dataset.sha});
+    toast(x.msg || (x.ok ? '已删除' : '失败'));
+    if (x.ok) clLoadLib();
+  });
+}
+async function clLoad(){
+  const r = await ccGet('/api/cloud/status');
+  if (r && r.ok) clRender(r);
+  if (r && r.configured) {
+    document.getElementById('clenv').value = r.envId || '';
+    document.getElementById('clkey').placeholder = 'API Key（已保存 · 尾号 ' + (r.keyTail || '') + '，要更换就重填）';
+  }
+  clLoadLib();
+}
+document.getElementById('open-cloud').onclick = () => { openPanel('cloudpanel'); clLoad(); };
+document.getElementById('clrefresh').onclick = () => clLoad();
+document.getElementById('clsetup').onclick = async () => {
+  const envId = document.getElementById('clenv').value.trim();
+  const key = document.getElementById('clkey').value.trim();
+  const msg = document.getElementById('clsetupmsg');
+  if (!envId || !key) { msg.textContent = '环境 ID 和 API Key 都要填。'; return; }
+  msg.textContent = '正在连接并校验…';
+  const r = await ccPost('/api/cloud/setup', {envId, apiKey: key});
+  msg.textContent = r.msg || '';
+  if (r.ok) { document.getElementById('clkey').value = ''; toast(r.msg); clLoad(); }
+};
+document.getElementById('clupload-sel').onclick = async () => {
+  const ids = [...selSet];
+  if (!ids.length) { toast('先在网格里选中素材（可开批量选择多选）'); return; }
+  const r = await ccPost('/api/cloud/upload', {ids});
+  toast(r.msg || (r.ok ? '已开始' : '失败'));
+  if (r.ok) clPoll();
+};
+document.getElementById('clupload-fav').onclick = async () => {
+  const r = await ccPost('/api/cloud/upload', {scope:'fav'});
+  toast(r.msg || (r.ok ? '已开始' : '失败'));
+  if (r.ok) clPoll();
+};
+document.getElementById('clstop').onclick = async () => { await ccPost('/api/cloud/stop', {}); toast('已请求停止'); };
+document.getElementById('clmeta-push').onclick = async () => {
+  const m = document.getElementById('clmetamsg'); m.textContent = '同步中…';
+  const r = await ccPost('/api/cloud/meta/push', {}); m.textContent = r.msg || '';
+  toast(r.ok ? '已备份到云' : (r.msg || '失败'));
+};
+document.getElementById('clmeta-pull').onclick = async () => {
+  const m = document.getElementById('clmetamsg'); m.textContent = '恢复中…';
+  const r = await ccPost('/api/cloud/meta/pull', {}); m.textContent = r.msg || '';
+  toast(r.ok ? '已恢复元数据' : (r.msg || '失败'));
+  if (r.ok) { loadFacets().then(renderTagChips); resetAndLoad(); }
+};
+document.getElementById('clguide').onclick = async () => {
+  const r = await ccGet('/api/cloud/guide');
+  document.getElementById('clguidebox').textContent = r.text || '';
+};
+document.getElementById('clguidesave').onclick = async () => {
+  const r = await ccGet('/api/cloud/guide?save=1');
+  toast(r.path ? ('已保存：' + r.path) : '保存失败');
+};
+
+/* ================= v2.2.5 一键整理清理迁移 ================= */
+const TD = {timer: null, mvtimer: null, result: null};
+function tdRender(res){
+  TD.result = res;
+  const box = document.getElementById('tdres');
+  if (!res) { box.innerHTML = ''; return; }
+  const f = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+  const rows = [];
+  const t = res.trash || {};
+  const tcnt = (t.expired || 0) + (t.orphan_files || 0);
+  rows.push({k:'trash', on: tcnt > 0, title:'待删除箱', bytes: (t.expired_bytes || 0) + (t.orphan_bytes || 0),
+    desc: '过期待清理 ' + (t.expired || 0) + ' 个（' + f(t.expired_bytes || 0) + '）· 无记录的残留文件 ' + (t.orphan_files || 0) + ' 个（' + f(t.orphan_bytes || 0) + '）'});
+  const th = res.thumbs || {};
+  rows.push({k:'thumbs', on: (th.orphan || 0) > 0, title:'缩略图缓存', bytes: th.orphan_bytes || 0,
+    desc: '共 ' + (th.total || 0) + ' 个（' + f(th.bytes || 0) + '），失效缓存 ' + (th.orphan || 0) + ' 个可清'});
+  const br = res.broken || {};
+  rows.push({k:'broken', on: false, title:'索引里已不存在的文件', bytes: br.bytes || 0,
+    desc: (br.count || 0) + ' 条记录指向的文件找不到了；清理只从索引移除记录，不删文件'});
+  const dp = res.dupes || {};
+  rows.push({k:'dupes', on: false, title:'完全重复的文件', bytes: dp.bytes || 0,
+    desc: (dp.groups || 0) + ' 组 · 多余 ' + (dp.ids || 0) + ' 个（约 ' + f(dp.bytes || 0) + '）；清理会把多余移进待删除箱，可还原'});
+  const jd = (res.junk && res.junk.dirs) || [];
+  if (jd.length) rows.push({k:'junk', on: false, title:'临时测试目录', bytes: jd.reduce((a, b) => a + (b.bytes || 0), 0),
+    desc: jd.map(d => d.path + '（' + d.files + ' 个文件 · ' + f(d.bytes) + '）').join('；')});
+  box.innerHTML = rows.map(r =>
+    '<label class="tdrow"><input type="checkbox" data-act="' + r.k + '"' + (r.on ? ' checked' : '') + '> <span><b>' + esc(r.title) + '</b>' +
+    ' <span class="mini">可释放 ' + f(r.bytes || 0) + '</span><br><span class="mini">' + esc(r.desc) + '</span></span></label>').join('');
+}
+async function tdPoll(){
+  const r = await ccGet('/api/tidy/status');
+  const j = r.job || {};
+  document.getElementById('tdbar').style.width = (j.progress || 0) + '%';
+  if (j.running) document.getElementById('tdsum').textContent = j.msg || '体检中…';
+  if (!j.running) {
+    if (TD.timer) { clearInterval(TD.timer); TD.timer = null; }
+    if (j.phase === 'ready' && j.result) { tdRender(j.result); document.getElementById('tdsum').textContent = '体检完成 · 勾选要清理的项目后点「清理勾选项目」'; }
+    else if (j.phase === 'error') document.getElementById('tdsum').textContent = '体检失败：' + (j.error || '');
+  }
+  const m = r.migrate || {};
+  if (m.running) {
+    document.getElementById('tdmbar').style.width = (m.total ? Math.round(m.done * 100 / m.total) : 0) + '%';
+    document.getElementById('tdmmsg').textContent = m.msg || '';
+    if (!TD.mvtimer) TD.mvtimer = setInterval(tdPoll, 1000);
+  } else if (TD.mvtimer) {
+    clearInterval(TD.mvtimer); TD.mvtimer = null;
+    document.getElementById('tdmbar').style.width = m.phase === 'done' ? '100%' : '0';
+    document.getElementById('tdmmsg').textContent = m.msg || '';
+    if (m.phase === 'done') { toast(m.msg || '迁移完成'); resetAndLoad(); loadFacets().then(renderTagChips); }
+  }
+}
+document.getElementById('open-tidy').onclick = () => { openPanel('tidypanel'); tdPoll(); };
+document.getElementById('tdscan').onclick = async () => {
+  const r = await ccPost('/api/tidy/scan?force=1', {});
+  if (r && r.ok) { if (!TD.timer) TD.timer = setInterval(tdPoll, 700); tdPoll(); }
+};
+document.getElementById('tdclean').onclick = async () => {
+  const acts = [...document.querySelectorAll('#tdres input[data-act]:checked')].map(x => x.dataset.act);
+  if (!acts.length) { toast('先勾选要清理的项目'); return; }
+  if (acts.includes('dupes') && !confirm('重复文件会被移入待删除箱（可还原），继续吗？')) return;
+  if (acts.includes('junk') && !confirm('会直接删除临时测试目录里的文件，继续吗？')) return;
+  document.getElementById('tdmsg').textContent = '清理中…';
+  const r = await ccPost('/api/tidy/clean', {actions: acts});
+  toast(r.msg || (r.ok ? '清理完成' : '失败'));
+  if (r.ok) {
+    document.getElementById('tdres').innerHTML = ''; TD.result = null;
+    resetAndLoad(); loadFacets().then(renderTagChips);
+    const a = r.actions || {};
+    const detail = [];
+    if (a.trash) detail.push('待删除箱清掉 ' + ((a.trash.expired_removed || 0) + (a.trash.orphan_removed || 0)) + ' 个');
+    if (a.thumbs) detail.push('缩略图清掉 ' + (a.thumbs.removed || 0) + ' 个');
+    if (a.broken) detail.push('失效索引移除 ' + (a.broken.removed || 0) + ' 条');
+    if (a.dupes) detail.push('重复移入待删除箱 ' + (a.dupes.moved || 0) + ' 个');
+    if (a.junk) detail.push('临时目录删除 ' + ((a.junk.removed || []).length) + ' 个');
+    document.getElementById('tdmsg').textContent = (r.msg || '') + (detail.length ? '（' + detail.join('，') + '）' : '');
+    document.getElementById('tdscan').click();
+  } else {
+    document.getElementById('tdmsg').textContent = r.msg || '清理失败';
+  }
+};
+function tdMigrateBody(){
+  return {scope: document.getElementById('tdscope').value, value: document.getElementById('tdval').value.trim(),
+          ids: [...selSet], dest: document.getElementById('tddest').value.trim(), flatten: document.getElementById('tdflat').checked};
+}
+document.getElementById('tdplan').onclick = async () => {
+  const r = await ccPost('/api/tidy/migrate/plan', tdMigrateBody());
+  const box = document.getElementById('tdplanbox');
+  if (!r.ok) { box.textContent = r.msg || '预览失败'; return; }
+  if (!r.count) { box.textContent = '这个范围内没有需要迁移的文件。'; return; }
+  const f = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : (n / 1048576).toFixed(1) + ' MB';
+  box.innerHTML = '将要迁移 <b>' + r.count + '</b> 个文件（' + f(r.bytes || 0) + '）到 <code>' + esc(r.dest) + '</code>' +
+    (r.sample && r.sample.length ? '<br>' + r.sample.map(s => '<span class="mini">' + esc(s.from) + ' → ' + esc(s.to) + '</span>').join('<br>') : '');
+};
+document.getElementById('tdgo').onclick = async () => {
+  const b = tdMigrateBody();
+  if (!b.dest) { toast('先填目标目录，例如 E:\\素材库'); return; }
+  if (b.scope === 'ids' && !b.ids.length) { toast('先在网格里选中素材'); return; }
+  if (!confirm('会把范围内的文件移动到 ' + b.dest + ' 并更新索引（可在本页「撤销上次迁移」移回），继续吗？')) return;
+  const r = await ccPost('/api/tidy/migrate', b);
+  toast(r.msg || (r.ok ? '已开始迁移' : '失败'));
+  if (r.ok) { if (!TD.mvtimer) TD.mvtimer = setInterval(tdPoll, 1000); tdPoll(); }
+};
+document.getElementById('tdundo').onclick = async () => {
+  if (!confirm('把上一次迁移的文件移回原位置？')) return;
+  const r = await ccPost('/api/tidy/migrate/undo', {});
+  toast(r.msg || (r.ok ? '已撤销' : '失败'));
+  document.getElementById('tdmmsg').textContent = r.msg || '';
+  if (r.ok) resetAndLoad();
+};
 </script>
 </body>
 </html>

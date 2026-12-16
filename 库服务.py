@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_VERSION = '2.2.5'
+APP_VERSION = '2.2.6'
 APP_NAME = '素材坞 ' + APP_VERSION
 GUI_CTX = {'win': None, 'url': ''}
 

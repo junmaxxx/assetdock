@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.5 · 相册</title>
+<title>素材坞 2.2.6 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -476,6 +476,7 @@
   .fdrawer .bar:first-child{margin-top:0}
   #filterbtn{display:inline-flex;align-items:center;gap:6px}
   #filterbtn.on{border-color:var(--acc);color:#fff;background:rgba(139,108,255,.16)}
+  #filterbtn.hov{border-color:rgba(139,108,255,.55);color:#fff;background:rgba(139,108,255,.08)}
   #fcount{background:var(--acc);color:#fff;border-radius:999px;min-width:16px;height:16px;padding:0 4px;
     font-size:10px;line-height:16px;text-align:center;display:none}
   #fcount.on{display:inline-block}
@@ -496,7 +497,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.5</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.6</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -552,7 +553,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.5 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.6 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -3181,15 +3182,27 @@ setTimeout(() => checkUpdate(false), 2500);
   const fcnt = document.getElementById('fcount');
   function syncH(){ if (header) document.documentElement.style.setProperty('--hdrh', Math.round(header.getBoundingClientRect().height) + 'px'); }
   function syncScrolled(){ const sc = window.scrollY > 30; if (document.body.classList.contains('scrolled') !== sc) document.body.classList.toggle('scrolled', sc); syncH(); }
-  function fToggle(force){
-    const on = force == null ? !drawer.classList.contains('on') : !!force;
+  let fPinned = true, fHover = false, fLeaveT = null;
+  function fRender(){
+    const on = fPinned || fHover;
     drawer.classList.toggle('on', on);
-    fbtn.classList.toggle('on', on);
+    fbtn.classList.toggle('on', fPinned);
+    fbtn.classList.toggle('hov', on && !fPinned);
   }
-  fbtn.addEventListener('click', e => { e.stopPropagation(); fToggle(); });
+  fbtn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (fPinned) { fPinned = false; fHover = false; }
+    else { fPinned = true; }
+    fRender();
+  });
   drawer.addEventListener('click', e => e.stopPropagation());
-  document.addEventListener('click', e => { if (drawer.classList.contains('on') && !drawer.contains(e.target) && !fbtn.contains(e.target)) fToggle(false); });
-  window.addEventListener('keydown', e => { if (e.key === 'Escape') fToggle(false); });
+  function fEnter(){ if (fLeaveT) { clearTimeout(fLeaveT); fLeaveT = null; } if (!fPinned && !fHover) { fHover = true; fRender(); } }
+  function fLeave(){ if (fPinned) return; if (fLeaveT) clearTimeout(fLeaveT); fLeaveT = setTimeout(() => { fHover = false; fLeaveT = null; fRender(); }, 220); }
+  fbtn.addEventListener('mouseenter', fEnter);
+  fbtn.addEventListener('mouseleave', fLeave);
+  drawer.addEventListener('mouseenter', fEnter);
+  drawer.addEventListener('mouseleave', fLeave);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !fPinned) { fHover = false; fRender(); } });
   window.addEventListener('scroll', syncScrolled, {passive:true});
   window.addEventListener('resize', syncH);
   if (window.ResizeObserver) { try { new ResizeObserver(syncH).observe(header); } catch(e){} }
@@ -3216,9 +3229,9 @@ setTimeout(() => checkUpdate(false), 2500);
   const _rc = refreshChips;
   refreshChips = function(){ _rc.apply(this, arguments); syncCount(); };
   const rb = document.getElementById('reset');
-  if (rb) rb.addEventListener('click', () => setTimeout(() => { syncCount(); fToggle(false); }, 0));
+  if (rb) rb.addEventListener('click', () => setTimeout(syncCount, 0));
   setInterval(syncCount, 1500);
-  syncScrolled(); syncCount();
+  syncScrolled(); syncCount(); fRender();
 })();
 
 /* ================= v2.2.5 云空间 / 整理 公共请求 ================= */

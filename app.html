@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.6 · 相册</title>
+<title>素材坞 2.2.7 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -41,8 +41,13 @@
   h1{margin:0;font-size:18px;font-weight:600;letter-spacing:.6px;line-height:1.2}
   .tagline{display:block;font-size:11px;color:var(--dim2);letter-spacing:.4px;margin-top:2px}
   .stats{color:var(--dim);font-size:12px;flex:1;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .pill{background:rgba(36,43,57,.55);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:#a9b2c6;font-size:11.5px}
+  .pill{background:rgba(36,43,57,.55);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:#a9b2c6;font-size:11.5px;font-family:inherit;line-height:1.35;transition:.15s}
   .pill b{color:#e6ebf5;font-weight:600;margin-left:4px}
+  button.pill{cursor:pointer}
+  button.pill:hover{border-color:rgba(139,108,255,.6);color:#fff;background:rgba(139,108,255,.10)}
+  button.pill.on{border-color:var(--acc);color:#fff;background:rgba(139,108,255,.20)}
+  button.pill.on b{color:#fff}
+  button.pill:active{transform:scale(.95)}
 
   .search{position:relative;display:flex;align-items:center}
   .search svg{position:absolute;left:12px;width:14px;height:14px;opacity:.5;pointer-events:none}
@@ -497,7 +502,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.6</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.2.7</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -553,7 +558,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.6 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.7 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -1020,11 +1025,9 @@ async function loadFacets(){
   FACETS = r;
   const m = r.media || {};
   document.getElementById('stats').innerHTML =
-    '<span class="pill">当前<b>'+num(r.total)+'</b></span>' +
-    '<span class="pill">图片<b>'+num(m['图片']||0)+'</b></span>' +
-    '<span class="pill">视频<b>'+num(m['视频']||0)+'</b></span>' +
-    '<span class="pill">音频<b>'+num(m['音频']||0)+'</b></span>' +
-    '<span class="pill">文档<b>'+num(m['文档']||0)+'</b></span>';
+    '<button type="button" class="pill'+(S.type==='全部'?' on':'')+'" data-st="全部" title="显示全部类型（当前筛选结果）">当前<b>'+num(r.total)+'</b></button>' +
+    ['图片','视频','音频','文档'].map(t =>
+      '<button type="button" class="pill'+(S.type===t?' on':'')+'" data-st="'+t+'" title="只看'+t+'（再点一次取消）">'+t+'<b>'+num(m[t]||0)+'</b></button>').join('');
   const types = ['全部','图片','视频','音频','文档'];
   let h = '<span class="lab">类型</span>' + types.map(t =>
     '<button class="chip'+(S.type===t?' on':'')+'" data-k="t" data-v="'+t+'">'+t+(m[t]?'<i>'+num(m[t])+'</i>':'')+'</button>').join('');
@@ -1107,6 +1110,19 @@ function renderSubchips(){
     list.map(s => '<button class="chip s'+(S.sub===s.k?' on':'')+'" data-k="s" data-v="'+esc(s.k)+
       '" data-c="'+esc(s.cat)+'" title="'+esc(s.cat)+' · '+num(s.n)+' 个">'+esc(s.k)+'<i>'+num(s.n)+'</i></button>').join('');
 }
+
+/* 顶栏统计胶囊：点击按类型筛选（当前=全部类型；再点已选中的类型则取消） */
+document.getElementById('stats').addEventListener('click', e => {
+  const b = e.target.closest('button.pill'); if (!b) return;
+  const t = b.dataset.st;
+  if (t === '全部') S.type = '全部';
+  else S.type = (S.type === t ? '全部' : t);
+  S.sub = ''; S.ext = ''; S.recent = '';
+  S.title = (S.type !== '全部' ? S.type : (S.cat !== '全部' ? S.cat : '全部素材'));
+  showGrid(); refreshChips();
+  loadFacets().then(() => { refreshChips(); renderSubchips(); });
+  resetAndLoad();
+});
 
 document.getElementById('chips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;

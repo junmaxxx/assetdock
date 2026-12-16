@@ -44,7 +44,7 @@ from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote, urlencode, urljoin
 
-APP_VERSION = '2.2.7'
+APP_VERSION = '2.3.0'
 APP_NAME = '素材坞 ' + APP_VERSION
 GUI_CTX = {'win': None, 'url': ''}
 
@@ -1970,8 +1970,20 @@ def _hamming(a, b):
     return (int(a, 16) ^ int(b, 16)).bit_count()
 
 
+def _sim_item(r, dist=None):
+    it = {'id': r[0], 'name': r[1], 'ext': r[2], 'media': r[3], 'size': r[4],
+          'mtime': r[5], 'loc': r[6], 'cat': r[7], 'w': r[8], 'h': r[9], 'path': r[10],
+          'sub': r[11] or '', 'auto_tags': (r[13] or '').split(',') if r[13] else [],
+          'snip': r[14] or '', 'fav': bool(r[15]),
+          'tags': (r[16] or '').split('|') if r[16] else []}
+    if dist is not None:
+        it['dist'] = dist
+    return it
+
+
 def api_similar_image(handler):
-    """以图搜图：本地 dHash 比对，不联网、不上传。请求体 {image: dataURL/纯 base64}。"""
+    """以图搜图：本地 dHash 比对，不联网、不上传。请求体 {image: dataURL/纯 base64}。
+    传 ocr=1 时顺带对这张图（通常是查看器里框出来的区域）做本地 OCR，再按识别出的文字搜库里正文。"""
     d = getattr(handler, '_json_body', {}) or {}
     raw = (d.get('image') or '').strip()
     if ',' in raw and raw.lower().startswith('data:'):
@@ -1980,6 +1992,7 @@ def api_similar_image(handler):
         handler._json({'ok': False, 'msg': '没有收到图片'}, 400)
         return
     tmp = ''
+    ocr_text = ''
     try:
         data = base64.b64decode(raw, validate=False)
         if len(data) > 24 * 1024 * 1024:
@@ -1989,6 +2002,11 @@ def api_similar_image(handler):
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
         ph, _alpha, _w, _h = dhash_file(tmp)
+        if d.get('ocr'):
+            try:
+                ocr_text = re.sub(r'\s+', '', ocr_file(tmp) or '')
+            except Exception:
+                ocr_text = ''
     except Exception as e:
         handler._json({'ok': False, 'msg': '这张图读不出来：' + str(e)[:80]}, 400)
         return
@@ -1999,12 +2017,12 @@ def api_similar_image(handler):
             except Exception:
                 pass
     con = connect()
-    rows = con.execute('SELECT id,name,ext,media,size,mtime,loc,cat,w,h,path,sub,phash,auto_tags,'
-                       'substr(content,1,120),'
-                       '(SELECT 1 FROM fav f WHERE f.item_id=items.id),'
-                       '(SELECT group_concat(t.name,\'|\') FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=items.id)'
-                       ' FROM items WHERE phash<>"" AND media="图片"').fetchall()
-    con.close()
+    SEL = ('SELECT id,name,ext,media,size,mtime,loc,cat,w,h,path,sub,phash,auto_tags,'
+           'substr(content,1,120),'
+           '(SELECT 1 FROM fav f WHERE f.item_id=items.id),'
+           '(SELECT group_concat(t.name,\'|\') FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=items.id)'
+           ' FROM items ')
+    rows = con.execute(SEL + 'WHERE phash<>"" AND media="图片"').fetchall()
     scored = []
     for r in rows:
         try:
@@ -2014,14 +2032,33 @@ def api_similar_image(handler):
         if dist <= 8:
             scored.append((dist, r))
     scored.sort(key=lambda x: x[0])
-    items = []
-    for dist, r in scored[:60]:
-        items.append({'id': r[0], 'name': r[1], 'ext': r[2], 'media': r[3], 'size': r[4],
-                      'mtime': r[5], 'loc': r[6], 'cat': r[7], 'w': r[8], 'h': r[9], 'path': r[10],
-                      'sub': r[11] or '', 'auto_tags': (r[13] or '').split(',') if r[13] else [],
-                      'snip': r[14] or '', 'fav': bool(r[15]),
-                      'tags': (r[16] or '').split('|') if r[16] else [], 'dist': dist})
-    handler._json({'ok': True, 'total': len(items), 'items': items, 'hash': ph})
+    items = [_sim_item(r, dist) for dist, r in scored[:60]]
+    seen = {x['id'] for x in items}
+    ocr_items = []
+    if ocr_text and len(ocr_text) >= 2:
+        keys = [ocr_text[:24]]
+        if len(ocr_text) > 4:
+            for i in range(0, min(len(ocr_text), 16), 4):
+                seg = ocr_text[i:i + 4]
+                if len(seg) >= 2 and seg not in keys:
+                    keys.append(seg)
+        for kw in keys[:6]:
+            like = '%' + kw + '%'
+            try:
+                rs = con.execute(SEL + 'WHERE media="图片" AND (content LIKE ? OR name LIKE ? OR auto_tags LIKE ?) LIMIT 24',
+                                 (like, like, like)).fetchall()
+            except Exception:
+                rs = []
+            for r in rs:
+                if r[0] in seen:
+                    continue
+                seen.add(r[0])
+                ocr_items.append(_sim_item(r))
+            if len(ocr_items) >= 40:
+                break
+    con.close()
+    handler._json({'ok': True, 'total': len(items), 'items': items, 'hash': ph,
+                   'ocr_text': ocr_text[:40], 'ocr_items': ocr_items[:40]})
 
 
 def api_feedback(handler):

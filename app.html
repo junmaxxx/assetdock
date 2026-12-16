@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>素材坞 2.2.7 · 相册</title>
+<title>素材坞 2.3.0 · 相册</title>
 <style>
   :root{
     --bg:#0a0c11;--bg2:#0e1117;--panel:#141821;--panel2:#1a1f2b;--line:#242b39;--line2:#313a4c;
@@ -209,8 +209,35 @@
   .vbar button{background:rgba(26,31,43,.9);border:1px solid rgba(60,70,92,.8);color:#dfe5f2;
     padding:7px 14px;border-radius:9px;font-size:12.5px;cursor:pointer;transition:.15s}
   .vbar button:hover{border-color:var(--acc);background:rgba(139,108,255,.16)}
+  .vbar button.on{border-color:var(--acc);color:#fff;background:rgba(139,108,255,.22)}
   .vbar .vz{min-width:58px;text-align:center;font-size:12px;color:#9aa3b8;font-variant-numeric:tabular-nums}
   .vbar .sp{width:14px}
+  /* v2.3.0 查看器浮点搜索：悬停气泡 + 框选矩形 + 结果条 */
+  .vstage.boxmode{cursor:crosshair}
+  .vhot{position:absolute;z-index:6;display:none;align-items:center;gap:5px;padding:5px 10px;border-radius:999px;
+    background:rgba(20,24,34,.92);border:1px solid rgba(139,108,255,.75);color:#fff;font-size:12px;cursor:pointer;
+    box-shadow:0 6px 18px rgba(0,0,0,.5);backdrop-filter:blur(6px);white-space:nowrap;user-select:none}
+  .vhot.on{display:inline-flex}
+  .vhot:hover{background:rgba(139,108,255,.32)}
+  .vbox{position:absolute;z-index:5;display:none;border:1.5px solid var(--acc);background:rgba(139,108,255,.14);
+    box-shadow:0 0 0 1px rgba(0,0,0,.35) inset;pointer-events:none;border-radius:2px}
+  .vsres{position:absolute;z-index:7;right:14px;top:14px;bottom:14px;width:236px;display:none;flex-direction:column;
+    background:rgba(15,18,26,.96);border:1px solid rgba(62,72,94,.9);border-radius:12px;overflow:hidden;
+    box-shadow:0 18px 44px rgba(0,0,0,.55);backdrop-filter:blur(10px)}
+  .vsres.on{display:flex}
+  .vsres .vsr-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;
+    border-bottom:1px solid rgba(49,58,76,.7);font-size:12.5px;color:#e6ebf6;font-weight:600}
+  .vsres .vsr-h button{background:none;border:0;color:#8b93a8;font-size:14px;cursor:pointer;padding:2px 4px}
+  .vsres .vsr-h button:hover{color:#fff}
+  .vsres .vsr-ocr{padding:6px 11px;font-size:11.5px;color:#b9a8ff;border-bottom:1px dashed rgba(60,70,92,.6);line-height:1.5;word-break:break-all}
+  .vsres .vsr-l{flex:1;overflow:auto;padding:8px}
+  .vsres .vsr-sub{font-size:11px;color:#8b93a8;margin:4px 2px 6px}
+  .vsres .vsr-it{display:flex;gap:8px;align-items:center;padding:5px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+  .vsres .vsr-it:hover{background:rgba(139,108,255,.14);border-color:rgba(139,108,255,.4)}
+  .vsres .vsr-it img{width:52px;height:52px;object-fit:cover;border-radius:6px;background:#0d1017;flex:0 0 52px}
+  .vsres .vsr-it .n{font-size:11.5px;color:#dfe5f2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vsres .vsr-it .m{font-size:10.5px;color:#7f879a;margin-top:2px}
+  .vsres .vsr-empty{padding:18px 10px;text-align:center;color:#7f879a;font-size:12px;line-height:1.7}
 
   #ctx{position:fixed;z-index:95;display:none;min-width:196px;background:#151a24;border:1px solid rgba(62,72,94,.85);
     border-radius:10px;padding:6px;box-shadow:0 18px 48px rgba(0,0,0,.6);backdrop-filter:blur(12px)}
@@ -502,7 +529,7 @@
   <div class="top">
     <div class="brand">
       <div class="logo"><i></i><i></i><i></i><i></i></div>
-      <div><h1>素材坞 2.2.7</h1><span class="tagline">全机素材索引 · 相册</span></div>
+      <div><h1>素材坞 2.3.0</h1><span class="tagline">全机素材索引 · 相册</span></div>
     </div>
     <span class="stats" id="stats">正在读取索引…</span>
     <button class="ghost" id="back" style="display:none">← 回相册</button>
@@ -558,7 +585,7 @@
   <span>Ctrl+滚轮 缩放界面</span>
   <span>Ctrl+Alt+Space 唤起搜索</span>
   <span>后台每 15 分钟自动补扫，新素材自动出现</span>
-  <span style="margin-left:auto;color:#3f4657">素材坞 2.2.7 · 本地内容索引</span>
+  <span style="margin-left:auto;color:#3f4657">素材坞 2.3.0 · 本地内容索引</span>
 </footer>
 
 <div id="batchbar">
@@ -589,7 +616,7 @@
     <button id="vreveal2">打开文件所在位置</button>
     <button id="vclose">关闭 ✕</button>
   </div>
-  <div class="vstage" id="vstage"><img id="vimg" alt=""></div>
+  <div class="vstage" id="vstage"><img id="vimg" alt=""><div class="vbox" id="vbox"></div><div class="vhot" id="vhot">🔍 搜这块</div><div class="vsres" id="vsres"></div></div>
   <div class="vbar">
     <button id="vprev">◀ 上一张</button>
     <button id="vfit">适应窗口</button>
@@ -597,6 +624,7 @@
     <button id="vminus">−</button>
     <span class="vz" id="vzoom">100%</span>
     <button id="vplus">＋</button>
+    <button id="vselbox" title="开启后拖动鼠标框出一块区域，松开即搜同款；再点一次退出">▭ 框选搜</button>
     <div class="sp"></div>
     <button id="vnext">下一张 ▶</button>
   </div>
@@ -1918,7 +1946,7 @@ function openViewer(id){
   vw.classList.add('on');
   loadViewer();
 }
-function closeViewer(){ vw.classList.remove('on'); vimg.removeAttribute('src'); vId = null; if (typeof hideCtx === 'function') hideCtx(); }
+function closeViewer(){ vw.classList.remove('on'); vimg.removeAttribute('src'); vId = null; if (typeof hideCtx === 'function') hideCtx(); vSearchReset(); }
 
 function fitScale(){
   const r = vstage.getBoundingClientRect();
@@ -1935,6 +1963,7 @@ function loadViewer(){
   const id = vs.ids[vs.idx];
   const it = itemOf(id); if (!it) return;
   vId = id;
+  vsres.classList.remove('on'); vsres.innerHTML = ''; vhot.classList.remove('on'); vHotPt = null;
   const bar = document.getElementById('vmeta');
   document.getElementById('vname').textContent = it.name;
   bar.textContent = '第 ' + (vs.idx + 1) + ' / ' + vs.ids.length + ' 张 · ' + (it.ext||'').replace('.','').toUpperCase() +
@@ -1977,16 +2006,21 @@ vstage.addEventListener('wheel', e => {
 let drag = null;
 vstage.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
+  if (vBoxMode) { vSelStart(e); return; }
   drag = {x: e.clientX, y: e.clientY, ox: vs.x, oy: vs.y};
   vstage.classList.add('drag');
 });
 window.addEventListener('pointermove', e => {
+  if (vSelDrag) { vSelMove(e); return; }
   if (!drag) return;
   vs.x = drag.ox + (e.clientX - drag.x);
   vs.y = drag.oy + (e.clientY - drag.y);
   apply();
 });
-window.addEventListener('pointerup', () => { drag = null; vstage.classList.remove('drag'); });
+window.addEventListener('pointerup', e => {
+  if (vSelDrag) { vSelEnd(e); return; }
+  drag = null; vstage.classList.remove('drag');
+});
 vstage.addEventListener('dblclick', e => {
   e.preventDefault();
   if (vs.scale > fitScale() * 1.4) fitView();
@@ -2021,6 +2055,144 @@ document.getElementById('vstar').onclick = () => { if (vId) toggleFav([vId]); };
 document.getElementById('vtag').onclick = () => { if (vId) openTagDialog([vId], itemOf(vId)); };
 vw.addEventListener('click', e => { if (e.target.id === 'vw') closeViewer(); });
 window.addEventListener('resize', () => { if (vw.classList.contains('on')) fitView(); });
+
+/* ---------- v2.3.0 图片浮点搜索：悬停气泡 / 框选区域 → 本地相似图 + OCR 文字 ---------- */
+const vhot = document.getElementById('vhot');
+const vbox = document.getElementById('vbox');
+const vsres = document.getElementById('vsres');
+const vselbox = document.getElementById('vselbox');
+let vBoxMode = false, vHotPt = null, vSelDrag = null, vSearchSeq = 0;
+
+function vSearchReset(){
+  vBoxMode = false; vSelDrag = null; vHotPt = null; vSearchSeq++;
+  vstage.classList.remove('boxmode');
+  vhot.classList.remove('on');
+  vbox.style.display = 'none';
+  vsres.classList.remove('on'); vsres.innerHTML = '';
+  vselbox.classList.remove('on');
+}
+function vNatOf(cx, cy){
+  const r = vimg.getBoundingClientRect();
+  if (!r.width || !r.height || !vs.w) return null;
+  const x = (cx - r.left) / r.width * vs.w, y = (cy - r.top) / r.height * vs.h;
+  return {x: x, y: y, inside: x >= 0 && y >= 0 && x <= vs.w && y <= vs.h};
+}
+function vShowHot(cx, cy){
+  const p = vNatOf(cx, cy);
+  if (!p || !p.inside || vBoxMode || drag) { vhot.classList.remove('on'); vHotPt = null; return; }
+  const sr = vstage.getBoundingClientRect();
+  vHotPt = p;
+  vhot.style.left = Math.min(sr.width - 100, Math.max(6, cx - sr.left + 14)) + 'px';
+  vhot.style.top = Math.min(sr.height - 34, Math.max(6, cy - sr.top + 16)) + 'px';
+  vhot.classList.add('on');
+}
+vstage.addEventListener('pointermove', e => { if (vsres.contains(e.target)) return; vShowHot(e.clientX, e.clientY); });
+vstage.addEventListener('pointerleave', () => { if (!vSelDrag) { vhot.classList.remove('on'); vHotPt = null; } });
+vhot.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); });
+vhot.addEventListener('click', e => { e.stopPropagation(); if (vHotPt) vSearchPoint(vHotPt.x, vHotPt.y); });
+
+vselbox.onclick = () => {
+  vBoxMode = !vBoxMode;
+  vselbox.classList.toggle('on', vBoxMode);
+  vstage.classList.toggle('boxmode', vBoxMode);
+  vhot.classList.remove('on');
+  if (!vBoxMode) { vbox.style.display = 'none'; vSelDrag = null; }
+  toast(vBoxMode ? '框选模式：在图片上拖出一块区域，松开即搜同款' : '已退出框选');
+};
+function vSelStart(e){
+  const sr = vstage.getBoundingClientRect();
+  vSelDrag = {x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sr: sr};
+  vbox.style.display = 'block';
+  vSelDraw();
+}
+function vSelDraw(){
+  const d = vSelDrag; if (!d) return;
+  const l = Math.min(d.x0, d.x1) - d.sr.left, t = Math.min(d.y0, d.y1) - d.sr.top;
+  vbox.style.left = l + 'px'; vbox.style.top = t + 'px';
+  vbox.style.width = Math.abs(d.x1 - d.x0) + 'px'; vbox.style.height = Math.abs(d.y1 - d.y0) + 'px';
+}
+function vSelMove(e){ if (!vSelDrag) return; vSelDrag.x1 = e.clientX; vSelDrag.y1 = e.clientY; vSelDraw(); }
+function vSelEnd(e){
+  if (!vSelDrag) return;
+  const d = vSelDrag; vSelDrag = null; vbox.style.display = 'none';
+  vBoxMode = false; vstage.classList.remove('boxmode'); vselbox.classList.remove('on');
+  const p0 = vNatOf(d.x0, d.y0), p1 = vNatOf(d.x1, d.y1);
+  if (!p0 || !p1) return;
+  const x0 = Math.max(0, Math.min(p0.x, p1.x)), x1 = Math.min(vs.w, Math.max(p0.x, p1.x));
+  const y0 = Math.max(0, Math.min(p0.y, p1.y)), y1 = Math.min(vs.h, Math.max(p0.y, p1.y));
+  if (x1 - x0 < 10 || y1 - y0 < 10) { toast('框太小了，拖大一点再搜'); return; }
+  vSearchRect(x0, y0, x1 - x0, y1 - y0);
+}
+function vSearchPoint(nx, ny){
+  const side = Math.round(Math.max(64, Math.min(900, Math.min(vs.w, vs.h) * 0.24)));
+  const bw = Math.min(side, vs.w), bh = Math.min(side, vs.h);
+  const x0 = Math.max(0, Math.min(vs.w - bw, nx - bw / 2));
+  const y0 = Math.max(0, Math.min(vs.h - bh, ny - bh / 2));
+  vSearchRect(x0, y0, bw, bh);
+}
+function vResHead(t){
+  return '<div class="vsr-h"><span>' + esc(t) + '</span><button id="vsrclose" title="关闭">✕</button></div>';
+}
+function vResBind(){ const b = document.getElementById('vsrclose'); if (b) b.onclick = ev => { ev.stopPropagation(); vsres.classList.remove('on'); }; }
+async function vSearchRect(x, y, w, h){
+  const seq = ++vSearchSeq;
+  const MAXS = 480, k = Math.min(1, MAXS / Math.max(w, h));
+  const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+  let dataUrl = '';
+  try {
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(vimg, x, y, w, h, 0, 0, cw, ch);
+    dataUrl = c.toDataURL('image/jpeg', 0.88);
+  } catch(err) { toast('裁图失败：' + err.message); return; }
+  vhot.classList.remove('on');
+  vsres.classList.add('on');
+  vsres.innerHTML = vResHead('搜这块…') + '<div class="vsr-empty">正在比对本地相似图和文字…</div>';
+  vResBind();
+  let r;
+  try {
+    r = await fetch('/api/similar', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({image: dataUrl, ocr: 1})}).then(x => x.json());
+  } catch(e) {
+    if (seq === vSearchSeq) { vsres.innerHTML = vResHead('搜这块') + '<div class="vsr-empty">请求失败：' + esc(e.message) + '</div>'; vResBind(); }
+    return;
+  }
+  if (seq !== vSearchSeq) return;
+  if (!r.ok) { vsres.innerHTML = vResHead('搜这块') + '<div class="vsr-empty">' + esc(r.msg || '比对失败') + '</div>'; vResBind(); return; }
+  vRenderRes(r);
+}
+function vRenderRes(r){
+  const items = r.items || [], ocrItems = r.ocr_items || [];
+  const total = items.length + ocrItems.length;
+  let h = vResHead('搜这块 · ' + total + ' 个结果');
+  if (r.ocr_text) h += '<div class="vsr-ocr">识别到文字：' + esc(r.ocr_text) + '</div>';
+  h += '<div class="vsr-l">';
+  const row = (it, tag) => {
+    const meta = tag + (it.w && it.h ? ' · ' + it.w + '×' + it.h : '') + (it.dist != null ? ' · 距离 ' + it.dist : '');
+    return '<div class="vsr-it" data-vid="' + it.id + '"><img loading="lazy" src="/thumb/' + it.id + '" alt="" onerror="this.style.visibility=\'hidden\'">' +
+      '<div style="min-width:0"><div class="n">' + esc(it.name) + '</div><div class="m">' + esc(meta) + '</div></div></div>';
+  };
+  if (items.length) h += '<div class="vsr-sub">相似图 ' + items.length + ' 张（按画面相似度）</div>' + items.map(it => row(it, '相似图')).join('');
+  if (ocrItems.length) h += '<div class="vsr-sub">文字命中 ' + ocrItems.length + ' 张（库里正文/名称含同样文字）</div>' + ocrItems.map(it => row(it, '文字命中')).join('');
+  if (!total) h += '<div class="vsr-empty">这块区域在本地库里没找到相似图或同文字素材。<br>可以换一块、换个更大的框，或回到顶部用「图搜图」传整张图试试。</div>';
+  h += '</div>';
+  vsres.innerHTML = h;
+  vResBind();
+  const map = {};
+  items.concat(ocrItems).forEach(it => { map[it.id] = it; });
+  vsres.querySelectorAll('.vsr-it').forEach(el => {
+    el.onclick = ev => { ev.stopPropagation(); const it = map[+el.dataset.vid]; if (it) vOpenRes(it); };
+  });
+}
+function vOpenRes(it){
+  let i = S.items.findIndex(x => x.id === it.id);
+  if (i < 0) { S.items.push(it); i = S.items.length - 1; }
+  vs.ids = imageIds();
+  const j = vs.ids.indexOf(it.id);
+  if (j < 0) { toast('这张素材不在当前列表里'); return; }
+  vs.idx = j; loadViewer();
+}
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape'){ if (vw.classList.contains('on')) closeViewer(); closeLb(); hideCtx(); }
